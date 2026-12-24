@@ -1,16 +1,8 @@
 use crate::{Widget, WidgetBuilder, WidgetView};
 use bevy::prelude::{Rect, Vec2};
 use std::{any::Any, mem};
-use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-pub enum AttachError {
-    #[error("the widget belongs to another scene")]
-    WrongScene,
-    #[error("cannot attach a behavior to the scene root")]
-    SceneRoot,
-}
-
+/// Press and drag positions are relative to the receiving widget.
 #[derive(Clone, Copy)]
 pub enum PointerEvent {
     Press(Vec2),

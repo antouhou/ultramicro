@@ -57,7 +57,14 @@ pub struct WindowUi<'w, 's> {
 
 impl WindowUi<'_, '_> {
     /// Build the controls in logical window coordinates and return their game components.
-    pub fn spawn<B: Bundle>(&mut self, build: impl FnOnce(&mut UiScene) -> B) -> Entity {
+    pub fn spawn<B: Bundle>(
+        &mut self,
+        build: impl FnOnce(&mut UiScene) -> Result<B>,
+    ) -> Result<Entity> {
+        let mut scene = UiScene::new(Handle::default());
+        scene.set_scale_factor(self.window.scale_factor().into());
+        let controls = build(&mut scene)?;
+        scene.move_pointer(self.window.cursor_position());
         let mut image = Image::new_uninit(
             extent(&self.window),
             TextureDimension::D2,
@@ -67,11 +74,9 @@ impl WindowUi<'_, '_> {
         image.texture_descriptor.usage =
             TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let image = self.images.add(image);
-        let mut scene = UiScene::new(image.clone());
-        scene.set_scale_factor(self.window.scale_factor().into());
-        let controls = build(&mut scene);
-        scene.move_pointer(self.window.cursor_position());
-        self.commands
+        scene.target = image.clone();
+        Ok(self
+            .commands
             .spawn((
                 scene,
                 controls,
@@ -86,7 +91,7 @@ impl WindowUi<'_, '_> {
                     ..default()
                 },
             ))
-            .id()
+            .id())
     }
 }
 
@@ -178,8 +183,11 @@ fn route_pointer(layers: &mut WindowLayers, update: PointerUpdate) {
             Some((stack.0, entity, index))
         })
         .max();
-    for (entity, mut scene, _, visibility) in layers.iter_mut() {
-        let hovered = hit
+    for (entity, mut scene, stack, visibility) in layers.iter_mut() {
+        // Local edits may refresh the hit before the window routes input again.
+        scene.bypass_change_detection().pointer_blocked = !is_visible(visibility)
+            || hit.is_some_and(|(order, target, _)| (order, target) > (stack.0, entity));
+        let layer_hit = hit
             .filter(|(_, target, _)| *target == entity)
             .map(|(_, _, index)| index);
         if !is_visible(visibility) && scene.pressed.is_some() {
@@ -191,7 +199,7 @@ fn route_pointer(layers: &mut WindowLayers, update: PointerUpdate) {
         }
         if scene
             .bypass_change_detection()
-            .update_pointer(position, hovered)
+            .update_pointer(position, layer_hit)
         {
             scene.set_changed();
         }
@@ -203,7 +211,7 @@ fn route_button(layers: &mut WindowLayers, pressed: bool) -> bool {
     let mut captured = false;
     for (_, mut scene, ..) in layers.iter_mut() {
         if pressed {
-            if scene.hovered.is_some() {
+            if scene.hit.is_some() {
                 captured = scene.press();
             } else if scene.pressed.is_some() {
                 scene.cancel_press();

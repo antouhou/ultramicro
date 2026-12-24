@@ -1,5 +1,6 @@
 use crate::{
-    ContainerLayout, NodeId, PointerEvent, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode,
+    ContainerLayout, NodeId, PointerEvent, SceneError, UiId, UiMut, UiScene, Widget, WidgetId,
+    WidgetNode, storage::NodeSlice,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
@@ -34,7 +35,7 @@ impl WidgetLayout {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct ChildPlacement {
     container_layout: ContainerLayout,
     next: f32,
@@ -50,13 +51,13 @@ impl ChildPlacement {
         }
     }
 
-    pub(super) fn place(&mut self, parent: Rect, layout: WidgetLayout) -> Rect {
+    pub(super) fn place(&mut self, parent: Rect, layout: WidgetLayout) -> (Vec2, Vec2) {
         let width = if parent.width() > 0. {
             parent.width()
         } else {
             160.
         };
-        let (offset, size) = match self.container_layout {
+        match self.container_layout {
             ContainerLayout::Column { spacing } => {
                 let (offset, size) = layout.resolve(Vec2::new(0., self.next), width);
                 self.next = self.next.max(offset.y + size.y + spacing);
@@ -82,9 +83,7 @@ impl ChildPlacement {
                 }
                 (offset, size)
             }
-        };
-        let min = parent.min + offset;
-        Rect::from_corners(min, min + size)
+        }
     }
 }
 
@@ -111,23 +110,38 @@ pub(crate) struct VisualPart {
 }
 
 pub(crate) struct Visual {
+    pub position: Vec2,
+    pub scene_position: Vec2,
+    pub position_dirty: bool,
     pub bounds: Rect,
     pub path: Option<Path>,
     pub accepts_input: bool,
     pub root: Option<usize>,
     pub parts: Vec<VisualPart>,
     pub is_queued: bool,
+    pub clip_dirty: bool,
 }
 
 impl Visual {
-    pub fn new(bounds: Rect) -> Self {
+    pub fn queue_update(&mut self, index: usize, pending: &mut Vec<usize>) {
+        if self.root.is_some() && !self.is_queued {
+            self.is_queued = true;
+            pending.push(index);
+        }
+    }
+
+    pub fn new(position: Vec2, size: Vec2, parent_position: Vec2) -> Self {
         Self {
-            bounds,
+            position,
+            scene_position: parent_position + position,
+            position_dirty: false,
+            bounds: Rect::from_corners(Vec2::ZERO, size),
             path: None,
             accepts_input: false,
             root: None,
             parts: Vec::new(),
             is_queued: false,
+            clip_dirty: false,
         }
     }
 }
@@ -143,7 +157,7 @@ pub struct TextId {
     slot: usize,
 }
 
-/// Construction is synchronous. Draw paths and text in scene coordinates.
+/// Construction is synchronous. Draw paths and text in widget-local coordinates.
 /// Child layouts use the top left of this widget as their origin.
 pub struct WidgetBuilder<'a> {
     pub(crate) scene: &'a mut UiScene,
@@ -156,10 +170,13 @@ impl WidgetBuilder<'_> {
     }
 
     pub fn add<W: Widget>(&mut self, child: W) -> WidgetId<W> {
-        self.scene.add(self.node, child)
+        let (node, placement) = WidgetNode::child(&self.scene.nodes, self.node.index, &child);
+        let id = self.scene.build_child(node, child);
+        self.scene.link_child(id.node, placement);
+        id
     }
 
-    /// Set the hit region in scene coordinates without enabling input.
+    /// Set the hit region in widget-local coordinates without enabling input.
     pub fn set_hit_path(&mut self, path: Path) {
         self.scene.nodes[self.node.index].visual.path = Some(path);
     }
@@ -210,9 +227,10 @@ impl WidgetBuilder<'_> {
 pub struct WidgetView<'a> {
     node: NodeId,
     visual: &'a mut Visual,
-    following_nodes: &'a mut [WidgetNode],
+    following_nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
+    enabled: bool,
 }
 
 impl WidgetView<'_> {
@@ -220,28 +238,39 @@ impl WidgetView<'_> {
         self.visual.bounds
     }
 
+    /// Whether this widget and its ancestors are enabled.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn hovered(&self) -> bool {
         self.hovered == Some(self.node.index)
     }
 
-    pub fn get<W: Widget>(&mut self, id: WidgetId<W>) -> UiMut<'_, W> {
-        assert_eq!(
-            id.node.scene, self.node.scene,
-            "widget belongs to another scene"
-        );
-        let start = self.node.index + 1;
-        assert!(
-            id.node.index >= start
-                && self.following_nodes[id.node.index - start].parent == self.node.index,
-            "expected a direct child"
-        );
+    pub fn get<W: Widget>(&mut self, id: WidgetId<W>) -> Result<UiMut<'_, W>, SceneError> {
+        if id.node.scene != self.node.scene {
+            return Err(SceneError::WrongScene);
+        }
+        self.following_nodes
+            .check_child(self.node.index, id.node.index)?;
         borrow_component(
-            self.following_nodes,
-            start,
+            self.following_nodes.borrow(),
             self.pending_updates,
             self.hovered,
             id,
         )
+    }
+
+    fn check_owner(&self, owner: NodeId) -> Result<(), SceneError> {
+        if owner == self.node {
+            Ok(())
+        } else if owner.scene != self.node.scene {
+            Err(SceneError::WrongScene)
+        } else if !self.following_nodes.scene_contains(owner.index) {
+            Err(SceneError::WidgetRemoved)
+        } else {
+            Err(SceneError::WrongOwner)
+        }
     }
 
     fn mark_dirty(&mut self, index: usize) {
@@ -250,40 +279,41 @@ impl WidgetView<'_> {
             return;
         }
         part.is_dirty = true;
-        if !self.visual.is_queued {
-            self.visual.is_queued = true;
-            self.pending_updates.push(self.node.index);
-        }
+        self.visual
+            .queue_update(self.node.index, self.pending_updates);
     }
 
-    pub fn set_text(&mut self, id: TextId, text: &str) {
-        assert_eq!(self.node, id.owner);
+    pub fn set_text(&mut self, id: TextId, text: &str) -> Result<(), SceneError> {
+        self.check_owner(id.owner)?;
         if let Drawing::Text(label) = &mut self.visual.parts[id.slot].drawing
             && label.text != text
         {
             text.clone_into(&mut label.text);
             self.mark_dirty(id.slot);
         }
+        Ok(())
     }
 
-    pub fn set_color(&mut self, id: ShapeId, value: Color) {
-        assert_eq!(self.node, id.owner);
+    pub fn set_color(&mut self, id: ShapeId, value: Color) -> Result<(), SceneError> {
+        self.check_owner(id.owner)?;
         if let Drawing::Shape { color, .. } = &mut self.visual.parts[id.slot].drawing
             && *color != value
         {
             *color = value;
             self.mark_dirty(id.slot);
         }
+        Ok(())
     }
 
-    pub fn set_offset(&mut self, id: ShapeId, value: Vec2) {
-        assert_eq!(self.node, id.owner);
+    pub fn set_offset(&mut self, id: ShapeId, value: Vec2) -> Result<(), SceneError> {
+        self.check_owner(id.owner)?;
         if let Drawing::Shape { offset, .. } = &mut self.visual.parts[id.slot].drawing
             && *offset != value
         {
             *offset = value;
             self.mark_dirty(id.slot);
         }
+        Ok(())
     }
 }
 
@@ -311,19 +341,18 @@ impl<W: Widget> ErasedWidget for MountedWidget<W> {
 }
 
 pub(super) fn borrow_node<'a>(
-    nodes: &'a mut [WidgetNode],
-    start: usize,
+    nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
     node: NodeId,
 ) -> (&'a mut [Box<dyn ErasedWidget>], WidgetView<'a>) {
-    let (before, following_nodes) = nodes.split_at_mut(node.index - start + 1);
-    let current = &mut before[node.index - start];
+    let (current, following_nodes) = nodes.split(node.index);
     (
         &mut current.components,
         WidgetView {
             node,
             visual: &mut current.visual,
+            enabled: current.effective.enabled,
             following_nodes,
             pending_updates,
             hovered,
@@ -332,19 +361,19 @@ pub(super) fn borrow_node<'a>(
 }
 
 pub(super) fn borrow_component<'a, T: Widget, K>(
-    nodes: &'a mut [WidgetNode],
-    start: usize,
+    nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
     id: UiId<T, K>,
-) -> UiMut<'a, T> {
-    let (components, view) = borrow_node(nodes, start, pending_updates, hovered, id.node);
-    let mounted = (components[id.slot].as_mut() as &mut dyn Any)
-        .downcast_mut()
-        .expect("typed ID must match its slot");
-    UiMut {
+) -> Result<UiMut<'a, T>, SceneError> {
+    let (components, view) = borrow_node(nodes, pending_updates, hovered, id.node);
+    let mounted = components
+        .get_mut(id.slot)
+        .and_then(|component| (component.as_mut() as &mut dyn Any).downcast_mut())
+        .ok_or(SceneError::InvalidComponent)?;
+    Ok(UiMut {
         mounted,
         view,
         needs_sync: false,
-    }
+    })
 }

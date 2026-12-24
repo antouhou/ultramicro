@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Card, Label, Slider, WidgetId};
 use bevy::tasks;
+use grafo::PixmapMut;
 
 fn nodes<W>(ui: &UiScene, id: WidgetId<W>) -> Vec<usize> {
     let visual = &ui.nodes[id.node.index].visual;
@@ -40,10 +41,10 @@ fn appending_and_hovering_preserve_existing_subtrees() -> Result {
     ui.move_pointer(Some(Vec2::splat(24.)));
     drawn.apply(&mut ui, &mut renderer)?;
     drawn.scene.resize((1, 1));
-    ui.get(first).set_text("First");
+    ui.get(first)?.set_text("First");
     assert!(ui.pending_updates.is_empty());
-    ui.get(first).set_text("Intermediate");
-    ui.get(first).set_text("Updated");
+    ui.get(first)?.set_text("Intermediate");
+    ui.get(first)?.set_text("Updated");
     assert_eq!(ui.pending_updates, [first.node.index]);
     drawn.apply(&mut ui, &mut renderer)?;
     assert_eq!(caption(&ui, first).buffer.lines[0].text(), "Updated");
@@ -51,7 +52,7 @@ fn appending_and_hovering_preserve_existing_subtrees() -> Result {
     let second = ui.add_button(Rect::new(0., 60., 120., 108.), "Second");
     ui.move_pointer(Some(Vec2::new(60., 80.)));
     drawn.apply(&mut ui, &mut renderer)?;
-    assert!(ui.hovered(second));
+    assert!(ui.hovered(second)?);
     assert_eq!(renderer.next_shape_key, 2);
     assert_eq!(nodes(&ui, first), original);
     drawn.scene.resize((160, 108));
@@ -78,14 +79,14 @@ fn dragging_updates_the_cached_thumb_and_preserves_the_label() -> Result {
         next_shape_key: 0,
     };
     let mut ui = UiScene::new(Handle::default());
-    let card = ui.add(ui.root(), Card::new().size(160., 72.));
-    let label = ui.add(card, Label::new("Zoom"));
-    let zoom = ui.add(card, Slider::new(-10., 10.));
+    let card = ui.add(ui.root(), Card::new().size(160., 72.))?;
+    let label = ui.add(card, Label::new("Zoom"))?;
+    let zoom = ui.add(card, Slider::new(-10., 10.))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 72))?;
     drawn.apply(&mut ui, &mut renderer)?;
     let original = nodes(&ui, zoom);
     let text = nodes(&ui, label);
-    ui.get(label).set_text("Distance");
+    ui.get(label)?.set_text("Distance");
     ui.move_pointer(Some(Vec2::new(80., 52.)));
     ui.press();
     ui.move_pointer(Some(Vec2::new(112., 52.)));
@@ -94,8 +95,8 @@ fn dragging_updates_the_cached_thumb_and_preserves_the_label() -> Result {
     drawn.apply(&mut ui, &mut renderer)?;
     assert_eq!(nodes(&ui, zoom), original);
     assert_eq!(renderer.next_shape_key, 3);
-    assert_eq!(ui.get(zoom).value(), 10.);
-    ui.get(zoom).set_value(-5.);
+    assert_eq!(ui.get(zoom)?.value(), 10.);
+    ui.get(zoom)?.set_value(-5.);
     let Drawing::Shape { offset, .. } = ui.nodes[zoom.node.index].visual.parts[1].drawing else {
         panic!()
     };
@@ -121,7 +122,141 @@ fn label_centers_both_lines_inside_the_button() {
         panic!()
     };
     let mut fonts = FontSystem::new();
-    let (_, options) = label.shape(&mut fonts);
+    label.shape(&mut fonts);
+    let (_, options) = label.draw_args(&mut fonts, bounds.min);
     assert_eq!(label.buffer.layout_runs().count(), 2);
     assert_eq!(options.compositing.transform.unwrap().col3[1], 26.);
+
+    let (_, distant) = label.draw_args(&mut fonts, Vec2::splat(f32::MAX));
+    assert!(distant.compositing.transform.unwrap().col3[1].is_finite());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn hiding_a_subtree_keeps_its_nodes_and_shows_the_latest_visuals() -> Result {
+    let mut renderer = UiRenderer {
+        context: tasks::block_on(SceneContext::try_new())?,
+        fonts: FontSystem::new(),
+        next_shape_key: 0,
+    };
+    let mut ui = UiScene::new(Handle::default());
+    let card = ui.add(ui.root(), Card::new().size(160., 72.))?;
+    let label = ui.add(card, Label::new("Zoom"))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 72))?;
+    let mut pixels = vec![0; 160 * 72 * 4];
+    let size = drawn.scene.size();
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, label);
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    let before = pixels.clone();
+    assert!(before.iter().any(|&v| v != 0));
+
+    ui.set_visible(card, false)?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    assert!(pixels.iter().all(|&v| v == 0));
+    ui.get(label)?.set_text("Distance");
+    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    assert!(pixels.iter().all(|&v| v == 0));
+
+    ui.set_visible(card, true)?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    assert!(pixels.iter().any(|&v| v != 0));
+    assert_ne!(pixels, before);
+    assert_eq!(nodes(&ui, label), original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn moving_a_hidden_parent_translates_cached_shapes_and_text_together() -> Result {
+    let mut renderer = UiRenderer {
+        context: tasks::block_on(SceneContext::try_new())?,
+        fonts: FontSystem::new(),
+        next_shape_key: 0,
+    };
+    let mut ui = UiScene::new(Handle::default());
+    let panel = ui.add(ui.root(), Card::new().at(8., 8.).size(160., 72.))?;
+    let label = ui.add(panel, Label::new("Distance"))?;
+    let slider = ui.add(panel, Slider::new(-10., 10.))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(384, 96))?;
+    let size = drawn.scene.size();
+    let mut pixels = vec![0; 384 * 96 * 4];
+    drawn.apply(&mut ui, &mut renderer)?;
+    let label_nodes = nodes(&ui, label);
+    let slider_nodes = nodes(&ui, slider);
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    let before = pixels.clone();
+    assert!(before.iter().any(|&v| v != 0));
+
+    ui.set_visible(panel, false)?;
+    ui.set_position(panel, Vec2::new(200., 8.))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    assert!(pixels.iter().all(|&v| v == 0));
+    ui.set_visible(panel, true)?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    for (old, new) in before
+        .as_chunks::<{ 384 * 4 }>()
+        .0
+        .iter()
+        .zip(pixels.as_chunks::<{ 384 * 4 }>().0)
+    {
+        assert!(new[..192 * 4].iter().all(|&v| v == 0));
+        assert_eq!(&old[..192 * 4], &new[192 * 4..]);
+    }
+    assert_eq!(label_nodes, nodes(&ui, label));
+    assert_eq!(slider_nodes, nodes(&ui, slider));
+    assert_eq!(renderer.next_shape_key, 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn removing_a_dirty_subtree_releases_its_shapes_and_preserves_other_widgets() -> Result {
+    let mut renderer = UiRenderer {
+        context: tasks::block_on(SceneContext::try_new())?,
+        fonts: FontSystem::new(),
+        next_shape_key: 0,
+    };
+    let mut ui = UiScene::new(Handle::default());
+    let panel = ui.add(ui.root(), Card::new().at(8., 8.).size(160., 72.))?;
+    let survivor = ui.add_button(Rect::new(200., 8., 360., 56.), "Keep");
+    let label = ui.add(panel, Label::new("Zoom"))?;
+    let slider = ui.add(panel, Slider::new(-10., 10.))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(384, 96))?;
+    let size = drawn.scene.size();
+    let mut pixels = vec![0; 384 * 96 * 4];
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, survivor);
+    assert_eq!(drawn.shape_keys.len(), 4);
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    let before = pixels.clone();
+    let (rows, _) = before.as_chunks::<{ 384 * 4 }>();
+    assert!(
+        rows.iter()
+            .any(|row| row[..192 * 4].iter().any(|&v| v != 0))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row[192 * 4..].iter().any(|&v| v != 0))
+    );
+
+    ui.get(label)?.set_text("Discard");
+    ui.get(slider)?.set_value(5.);
+    assert!(!ui.pending_updates.is_empty());
+    ui.remove(panel)?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert!(ui.pending_updates.is_empty());
+    assert_eq!(drawn.shape_keys.len(), 1);
+    assert_eq!(nodes(&ui, survivor), original);
+    drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
+    for (old, new) in rows.iter().zip(pixels.as_chunks::<{ 384 * 4 }>().0) {
+        assert!(new[..192 * 4].iter().all(|&v| v == 0));
+        assert_eq!(&old[192 * 4..], &new[192 * 4..]);
+    }
+    Ok(())
 }

@@ -1,12 +1,13 @@
 use crate::{
-    Clickable, HorizontalDrag, PointerEvent, ShapeId, TextId, Widget, WidgetBuilder, WidgetLayout,
-    WidgetView,
+    Clickable, HorizontalDrag, PointerEvent, SceneError, ShapeId, TextId, Widget, WidgetBuilder,
+    WidgetLayout, WidgetView,
 };
-use bevy::prelude::{Rect, Vec2};
-use grafo::{
-    Color,
-    lyon::{math::Transform, path::Path},
-};
+use bevy::prelude::{Rect, Vec2, error};
+use grafo::{Color, lyon::path::Path};
+
+fn report_sync_error(error: SceneError) {
+    error!("Failed to update widget part: {error}");
+}
 
 #[derive(Default)]
 pub struct Card {
@@ -71,7 +72,8 @@ impl Widget for Label {
     }
 
     fn sync(&self, id: &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_text(*id, &self.text);
+        view.set_text(*id, &self.text)
+            .unwrap_or_else(report_sync_error);
     }
 }
 
@@ -138,9 +140,7 @@ impl Widget for Button {
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         let bounds = builder.bounds();
         let path = match &self.path {
-            Some(path) => path
-                .clone()
-                .transformed(&Transform::translation(bounds.min.x, bounds.min.y)),
+            Some(path) => path.clone(),
             None => super::rounded_rect(bounds, 12.),
         };
         builder.enable_input();
@@ -159,7 +159,8 @@ impl Widget for Button {
             } else {
                 Color::rgb(86, 42, 151)
             },
-        );
+        )
+        .unwrap_or_else(report_sync_error);
         self.caption.sync(&parts.caption, view);
     }
 
@@ -225,7 +226,8 @@ impl Widget for Slider {
                 track.min.x + self.drag.fraction() * track.width(),
                 track.center().y,
             ),
-        );
+        )
+        .unwrap_or_else(report_sync_error);
         view.set_color(
             parts.track,
             if view.hovered() {
@@ -233,7 +235,8 @@ impl Widget for Slider {
             } else {
                 Color::rgb(180, 144, 239)
             },
-        );
+        )
+        .unwrap_or_else(report_sync_error);
     }
 
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {

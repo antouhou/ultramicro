@@ -5,6 +5,7 @@ use crate::{
 };
 use bevy::{
     ecs::system::SystemState,
+    platform::collections::HashSet,
     prelude::*,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems,
@@ -42,8 +43,7 @@ struct UiRenderer {
 struct DrawnScene {
     scene: Scene,
     target: Handle<Image>,
-    shape_keys: Vec<u64>,
-    attached_nodes: usize,
+    shape_keys: HashSet<u64>,
     last_view: Option<TextureViewId>,
 }
 
@@ -71,8 +71,7 @@ impl TextSource for RetainedText<'_> {
 }
 
 impl Caption {
-    fn shape<'a>(&'a mut self, fonts: &'a mut FontSystem) -> (RetainedText<'a>, ShapeDrawOptions) {
-        let bounds = self.bounds;
+    fn shape(&mut self, fonts: &mut FontSystem) {
         let buffer = &mut self.buffer;
         buffer.set_text(
             &self.text,
@@ -81,8 +80,18 @@ impl Caption {
             Some(Align::Center),
         );
         buffer.shape_until_scroll(fonts, false);
+    }
+
+    fn draw_args<'a>(
+        &'a self,
+        fonts: &'a mut FontSystem,
+        origin: Vec2,
+    ) -> (RetainedText<'a>, ShapeDrawOptions) {
+        let bounds = self.bounds;
+        let buffer = &self.buffer;
         let height: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
-        let offset = TransformInstance::translation(bounds.min.x, bounds.center().y - height * 0.5);
+        let top = bounds.min.y.midpoint(bounds.max.y) - height * 0.5;
+        let offset = TransformInstance::translation(origin.x + bounds.min.x, origin.y + top);
         (
             RetainedText(CosmicText::new(buffer, fonts, None)),
             ShapeDrawOptions::new()
@@ -93,7 +102,13 @@ impl Caption {
 }
 
 impl VisualPart {
-    fn apply(&mut self, drawn: &mut DrawnScene, renderer: &mut UiRenderer, root: usize) -> Result {
+    fn apply(
+        &mut self,
+        drawn: &mut DrawnScene,
+        renderer: &mut UiRenderer,
+        root: usize,
+        origin: Vec2,
+    ) -> Result {
         match &mut self.drawing {
             Drawing::Shape {
                 path,
@@ -109,6 +124,7 @@ impl VisualPart {
                         loaded
                     }
                 };
+                let offset = origin + *offset;
                 let options = ShapeDrawOptions::new()
                     .color(*color)
                     .transform(TransformInstance::translation(offset.x, offset.y));
@@ -119,7 +135,10 @@ impl VisualPart {
                 }
             }
             Drawing::Text(caption) => {
-                let (source, options) = caption.shape(&mut renderer.fonts);
+                if self.node.is_none() || self.is_dirty {
+                    caption.shape(&mut renderer.fonts);
+                }
+                let (source, options) = caption.draw_args(&mut renderer.fonts, origin);
                 if let Some(node) = self.node {
                     drawn.scene.replace_with_text(node, source, options)?;
                 } else {
@@ -138,25 +157,36 @@ impl Visual {
         drawn: &mut DrawnScene,
         renderer: &mut UiRenderer,
         parent: Option<usize>,
+        visible: bool,
     ) -> Result {
+        // The empty clip is active only while the subtree is hidden.
+        let bounds = [(0., 0.); 2];
         let root = match self.root {
+            Some(root) if self.clip_dirty => drawn.scene.replace_with_clipping_rect(
+                root,
+                bounds,
+                None::<TransformInstance>,
+                !visible,
+            )?,
             Some(root) => root,
             None => {
                 let root = drawn.scene.add_clipping_rect(
-                    [self.bounds.min.into(), self.bounds.max.into()],
+                    bounds,
                     parent,
                     None::<TransformInstance>,
-                    false,
+                    !visible,
                 )?;
                 self.root = Some(root);
                 root
             }
         };
+        self.clip_dirty = false;
         for part in &mut self.parts {
-            if part.node.is_none() || part.is_dirty {
-                part.apply(drawn, renderer, root)?;
+            if self.position_dirty || part.node.is_none() || part.is_dirty {
+                part.apply(drawn, renderer, root, self.scene_position)?;
             }
         }
+        self.position_dirty = false;
         self.is_queued = false;
         Ok(())
     }
@@ -168,8 +198,7 @@ impl DrawnScene {
         Ok(Self {
             scene,
             target,
-            shape_keys: Vec::new(),
-            attached_nodes: 0,
+            shape_keys: HashSet::default(),
             last_view: None,
         })
     }
@@ -178,7 +207,7 @@ impl DrawnScene {
         let key = renderer.next_shape_key;
         self.scene.load_shape(shape, key, None)?;
         renderer.next_shape_key += 1;
-        self.shape_keys.push(key);
+        self.shape_keys.insert(key);
         Ok(key)
     }
 
@@ -187,16 +216,32 @@ impl DrawnScene {
             self.scene.change_scale_factor(ui.scale_factor)?;
             self.last_view = None;
         }
+        let removed = &mut ui.removed_visuals;
+        if !removed.roots.is_empty() {
+            self.scene.remove_subtrees(removed.roots.drain(..), |_| {});
+            for key in removed.shapes.drain(..) {
+                self.scene.remove_shape(key);
+                self.shape_keys.remove(&key);
+            }
+            self.last_view = None;
+        }
         while let Some(&index) = ui.pending_updates.last() {
-            ui.nodes[index].visual.apply(self, renderer, None)?;
+            if !ui.nodes.contains(index) {
+                ui.pending_updates.pop();
+                continue;
+            }
+            let node = &mut ui.nodes[index];
+            node.visual
+                .apply(self, renderer, None, node.local.visible)?;
             ui.pending_updates.pop();
             self.last_view = None;
         }
-        while self.attached_nodes < ui.nodes.len() {
-            let index = self.attached_nodes;
+        while let Some(index) = ui.nodes.next_unattached() {
             let parent = ui.nodes[ui.nodes[index].parent].visual.root;
-            ui.nodes[index].visual.apply(self, renderer, parent)?;
-            self.attached_nodes += 1;
+            let node = &mut ui.nodes[index];
+            node.visual
+                .apply(self, renderer, parent, node.local.visible)?;
+            ui.nodes.mark_attached();
             self.last_view = None;
         }
         Ok(())

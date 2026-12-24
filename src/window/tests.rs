@@ -14,10 +14,13 @@ struct Controls {
 }
 
 fn spawn_controls(mut ui: WindowUi) {
-    ui.spawn(|scene| Controls {
-        left: scene.add_button(Rect::new(24., 24., 184., 72.), "Left"),
-        right: scene.add_button(Rect::new(224., 24., 384., 72.), "Right"),
-    });
+    ui.spawn(|scene| {
+        Ok(Controls {
+            left: scene.add_button(Rect::new(24., 24., 184., 72.), "Left"),
+            right: scene.add_button(Rect::new(224., 24., 384., 72.), "Right"),
+        })
+    })
+    .unwrap();
 }
 
 #[test]
@@ -37,7 +40,7 @@ fn buttons_share_one_window_target_across_resize_and_scale_changes() {
         .world_mut()
         .query::<(&UiScene, &MaterialNode<SceneTexture>, &Node, &Controls)>();
     let (scene, material, node, controls) = query.single(app.world()).unwrap();
-    assert!(scene.hovered(controls.right));
+    assert!(scene.hovered(controls.right).unwrap());
     let target = scene.target.id();
     let material_id = material.0.id();
     assert_eq!((node.width, node.height), (percent(100), percent(100)));
@@ -59,7 +62,7 @@ fn buttons_share_one_window_target_across_resize_and_scale_changes() {
     assert_eq!(scene.target.id(), target);
     assert_eq!(material.0.id(), material_id);
     assert_eq!(scene.scale_factor, 2.);
-    assert!(scene.hovered(controls.left));
+    assert!(scene.hovered(controls.left).unwrap());
     let images = app.world().resource::<Assets<Image>>();
     let materials = app.world().resource::<Assets<SceneTexture>>();
     assert_eq!(images.len(), 1);
@@ -95,7 +98,7 @@ fn resize_does_not_apply_later_pointer_motion_before_a_press() {
 #[test]
 fn invalid_scale_during_capture_preserves_the_pointer_and_drag() {
     let mut scene = UiScene::new(Handle::default());
-    let zoom = scene.add(scene.root(), Slider::new(-10., 10.));
+    let zoom = scene.add(scene.root(), Slider::new(-10., 10.)).unwrap();
     let center = Vec2::new(80., 16.);
     scene.move_pointer(Some(center));
     assert!(scene.press());
@@ -109,13 +112,13 @@ fn invalid_scale_during_capture_preserves_the_pointer_and_drag() {
         f64::MIN_POSITIVE,
     ] {
         scene.set_scale_factor(scale);
-        assert_eq!(scene.read(zoom).value(), 0.);
+        assert_eq!(scene.read(zoom).unwrap().value(), 0.);
         assert_eq!(scene.pointer, Some(center));
         assert_eq!(scene.scale_factor, 1.);
     }
     scene.set_scale_factor(2.);
     scene.move_pointer(Some(Vec2::new(112., 16.)));
-    assert_eq!(scene.read(zoom).value(), 5.);
+    assert_eq!(scene.read(zoom).unwrap().value(), 5.);
 }
 
 // Headless tests supply the visibility and size normally computed in PostUpdate.
@@ -181,8 +184,8 @@ fn routes_ordered_clicks_once_and_consumes_only_the_last_ui_press() {
     app.update();
     let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
     let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
-    assert_eq!(scene.get(controls.left).take_clicks(), 2);
-    assert!(!scene.get(controls.right).clicked());
+    assert_eq!(scene.get(controls.left).unwrap().take_clicks(), 2);
+    assert!(!scene.get(controls.right).unwrap().clicked());
     assert!(
         app.world()
             .resource::<ButtonInput<MouseButton>>()
@@ -198,7 +201,7 @@ fn routes_ordered_clicks_once_and_consumes_only_the_last_ui_press() {
             .just_pressed(MouseButton::Left)
     );
     let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
-    assert!(!scene.get(controls.right).clicked());
+    assert!(!scene.get(controls.right).unwrap().clicked());
 }
 
 #[test]
@@ -228,8 +231,8 @@ fn routes_scale_leave_and_focus_loss_in_order() {
     let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
     let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
     assert_eq!(scene.scale_factor, 1.5);
-    assert!(!scene.get(controls.left).clicked());
-    assert!(!scene.get(controls.right).clicked());
+    assert!(!scene.get(controls.left).unwrap().clicked());
+    assert!(!scene.get(controls.right).unwrap().clicked());
 }
 
 #[derive(Component)]
@@ -237,9 +240,66 @@ struct Overlay(WidgetId<Slider>);
 
 fn spawn_overlay(mut ui: WindowUi) {
     ui.spawn(|scene| {
-        let card = scene.add(scene.root(), Card::new().at(24., 32.).size(160., 32.));
-        Overlay(scene.add(card, Slider::new(-10., 10.)))
-    });
+        let card = scene.add(scene.root(), Card::new().at(24., 32.).size(160., 32.))?;
+        Ok(Overlay(scene.add(card, Slider::new(-10., 10.))?))
+    })
+    .unwrap();
+}
+
+#[test]
+fn disabled_overlay_blocks_gameplay_and_hidden_overlay_passes_through() {
+    let (mut app, window) = input_app();
+    app.world_mut().run_system_once(spawn_overlay).unwrap();
+    show_layers(app.world_mut());
+    let mut overlays = app.world_mut().query::<(Entity, &Overlay)>();
+    let (overlay, slider) = overlays
+        .single(app.world())
+        .map(|(entity, overlay)| (entity, overlay.0))
+        .unwrap();
+    app.world_mut()
+        .entity_mut(overlay)
+        .insert(ComputedStackIndex(1));
+    app.world_mut()
+        .get_mut::<UiScene>(overlay)
+        .unwrap()
+        .set_enabled(slider, false)
+        .unwrap();
+    let mut buttons = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    move_to(&mut app, window, 64.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .just_pressed(MouseButton::Left)
+    );
+    let scene = app.world().get::<UiScene>(overlay).unwrap();
+    assert!(!scene.hovered(slider).unwrap());
+    assert_eq!(scene.read(slider).unwrap().value(), 0.);
+    let (mut scene, controls) = buttons.single_mut(app.world_mut()).unwrap();
+    assert!(!scene.get(controls.left).unwrap().clicked());
+    scene.set_enabled(controls.right, false).unwrap();
+    assert!(!scene.hovered(controls.left).unwrap());
+    scene.set_scale_factor(1.25);
+    assert!(!scene.hovered(controls.left).unwrap());
+    scene.set_scale_factor(1.);
+    app.world_mut()
+        .get_mut::<UiScene>(overlay)
+        .unwrap()
+        .set_visible(slider, false)
+        .unwrap();
+    app.update();
+    let (scene, controls) = buttons.single(app.world()).unwrap();
+    assert!(scene.hovered(controls.left).unwrap());
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+    let (mut scene, controls) = buttons.single_mut(app.world_mut()).unwrap();
+    assert!(scene.get(controls.left).unwrap().clicked());
 }
 
 #[test]
@@ -261,20 +321,27 @@ fn topmost_hit_captures_across_layers_and_visibility_changes_restore_hover() {
     button(&mut app, window, ButtonState::Pressed);
     app.update();
     let (scene, controls) = buttons.single(app.world()).unwrap();
-    assert!(!scene.hovered(controls.left));
-    assert!(app.world().get::<UiScene>(overlay).unwrap().hovered(slider));
+    assert!(!scene.hovered(controls.left).unwrap());
+    assert!(
+        app.world()
+            .get::<UiScene>(overlay)
+            .unwrap()
+            .hovered(slider)
+            .unwrap()
+    );
 
     move_to(&mut app, window, 300.);
     button(&mut app, window, ButtonState::Released);
     app.update();
     let (mut scene, controls) = buttons.single_mut(app.world_mut()).unwrap();
-    assert!(scene.hovered(controls.right));
-    assert!(!scene.get(controls.right).clicked());
+    assert!(scene.hovered(controls.right).unwrap());
+    assert!(!scene.get(controls.right).unwrap().clicked());
     assert_eq!(
         app.world()
             .get::<UiScene>(overlay)
             .unwrap()
             .read(slider)
+            .unwrap()
             .value(),
         10.
     );
@@ -287,7 +354,7 @@ fn topmost_hit_captures_across_layers_and_visibility_changes_restore_hover() {
         .insert(Visibility::Hidden);
     app.update();
     let (scene, controls) = buttons.single(app.world()).unwrap();
-    assert!(scene.hovered(controls.left));
+    assert!(scene.hovered(controls.left).unwrap());
     assert!(
         app.world()
             .get::<UiScene>(overlay)
@@ -299,11 +366,17 @@ fn topmost_hit_captures_across_layers_and_visibility_changes_restore_hover() {
         .entity_mut(overlay)
         .insert(Visibility::Visible);
     app.update();
-    assert!(app.world().get::<UiScene>(overlay).unwrap().hovered(slider));
+    assert!(
+        app.world()
+            .get::<UiScene>(overlay)
+            .unwrap()
+            .hovered(slider)
+            .unwrap()
+    );
     app.world_mut().despawn(overlay);
     app.update();
     let (scene, controls) = buttons.single(app.world()).unwrap();
-    assert!(scene.hovered(controls.left));
+    assert!(scene.hovered(controls.left).unwrap());
 }
 
 #[test]
@@ -317,8 +390,8 @@ fn offscreen_scenes_keep_manual_input_and_idle_motion_does_not_dirty_window_ui()
     button(&mut app, window, ButtonState::Released);
     app.update();
     let mut manual = app.world_mut().get_mut::<UiScene>(offscreen).unwrap();
-    assert!(!manual.hovered(id));
-    assert!(!manual.get(id).clicked());
+    assert!(!manual.hovered(id).unwrap());
+    assert!(!manual.get(id).unwrap().clicked());
     let mut changed = app
         .world_mut()
         .query_filtered::<Entity, (With<Controls>, Changed<UiScene>)>();
@@ -339,12 +412,18 @@ fn inherited_visibility_and_empty_layout_block_input_without_pointer_motion() {
     let mut query = app.world_mut().query::<(Entity, &UiScene, &Controls)>();
     let (layer, scene, controls) = query.single(app.world()).unwrap();
     let left = controls.left;
-    assert!(scene.hovered(left));
+    assert!(scene.hovered(left).unwrap());
     app.world_mut()
         .entity_mut(layer)
         .insert(InheritedVisibility::HIDDEN);
     app.update();
-    assert!(!app.world().get::<UiScene>(layer).unwrap().hovered(left));
+    assert!(
+        !app.world()
+            .get::<UiScene>(layer)
+            .unwrap()
+            .hovered(left)
+            .unwrap()
+    );
     button(&mut app, window, ButtonState::Pressed);
     button(&mut app, window, ButtonState::Released);
     app.update();
@@ -353,16 +432,29 @@ fn inherited_visibility_and_empty_layout_block_input_without_pointer_motion() {
             .get_mut::<UiScene>(layer)
             .unwrap()
             .get(left)
+            .unwrap()
             .clicked()
     );
     app.world_mut()
         .entity_mut(layer)
         .insert(InheritedVisibility::VISIBLE);
     app.update();
-    assert!(app.world().get::<UiScene>(layer).unwrap().hovered(left));
+    assert!(
+        app.world()
+            .get::<UiScene>(layer)
+            .unwrap()
+            .hovered(left)
+            .unwrap()
+    );
     app.world_mut().get_mut::<ComputedNode>(layer).unwrap().size = Vec2::ZERO;
     app.update();
-    assert!(!app.world().get::<UiScene>(layer).unwrap().hovered(left));
+    assert!(
+        !app.world()
+            .get::<UiScene>(layer)
+            .unwrap()
+            .hovered(left)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -385,6 +477,29 @@ fn later_press_in_another_window_remains_available_to_gameplay() {
     );
     let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
     let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
-    assert_eq!(scene.get(controls.left).take_clicks(), 1);
+    assert_eq!(scene.get(controls.left).unwrap().take_clicks(), 1);
     assert!(scene.pressed.is_none());
+}
+
+#[test]
+fn failed_controls_leave_no_window_layer_or_render_assets() {
+    let (mut app, _) = input_app();
+    let world = app.world_mut();
+    let images = world.resource::<Assets<Image>>().len();
+    let materials = world.resource::<Assets<SceneTexture>>().len();
+    let mut layers = world.query::<&UiScene>();
+    let count = layers.iter(world).count();
+    world
+        .run_system_once(|mut ui: WindowUi| {
+            let foreign = UiScene::new(Handle::default());
+            let result = ui.spawn(|scene| {
+                scene.add(foreign.root(), Card::new())?;
+                Ok(())
+            });
+            assert!(result.is_err());
+        })
+        .unwrap();
+    assert_eq!(layers.iter(world).count(), count);
+    assert_eq!(world.resource::<Assets<Image>>().len(), images);
+    assert_eq!(world.resource::<Assets<SceneTexture>>().len(), materials);
 }

@@ -1,4 +1,4 @@
-pub use behavior::{AttachError, Behavior, Clickable, HorizontalDrag, PointerEvent};
+pub use behavior::{Behavior, Clickable, HorizontalDrag, PointerEvent};
 use bevy::{
     asset::uuid::Uuid,
     prelude::{Component, Handle, Image, Rect, Vec2},
@@ -15,13 +15,17 @@ use grafo::lyon::{
     path::{FillRule, Path, Winding, builder::BorderRadii},
 };
 use grafo::{Scene, SceneContext, SceneCreationError, WgpuBackendError, WgpuRenderTarget};
+use removal::RemovedVisuals;
 use renderer::SceneOutput;
 pub use renderer::UltramicroPlugin;
+use state::InternalWidgetState;
+pub use state::SceneError;
 use std::{
     any::Any,
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
+use storage::WidgetNodes;
 use view::{ChildPlacement, ErasedWidget, MountedWidget, Visual};
 pub use view::{ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
 pub use widgets::{Button, Card, Label, Slider};
@@ -29,7 +33,11 @@ pub use window::WindowUi;
 
 mod behavior;
 mod containers;
+mod position;
+mod removal;
 mod renderer;
+mod state;
+mod storage;
 mod view;
 mod widgets;
 mod window;
@@ -125,12 +133,16 @@ impl<B> BehaviorId<B> {
 }
 
 struct WidgetNode {
+    id: usize,
     parent: usize,
     depth: usize,
     jump: usize,
     last_child: Option<usize>,
     previous_sibling: Option<usize>,
+    next_sibling: Option<usize>,
     children: ChildPlacement,
+    local: InternalWidgetState,
+    effective: InternalWidgetState,
     visual: Visual,
     components: Vec<Box<dyn ErasedWidget>>,
 }
@@ -138,18 +150,22 @@ struct WidgetNode {
 impl WidgetNode {
     fn root() -> Self {
         Self {
+            id: 0,
             parent: 0,
             depth: 0,
             jump: 0,
             last_child: None,
             previous_sibling: None,
+            next_sibling: None,
             children: ChildPlacement::default(),
-            visual: Visual::new(Rect::default()),
+            local: InternalWidgetState::default(),
+            effective: InternalWidgetState::default(),
+            visual: Visual::new(Vec2::ZERO, Vec2::ZERO, Vec2::ZERO),
             components: Vec::new(),
         }
     }
 
-    fn child(nodes: &mut [Self], parent: usize, widget: &impl Widget) -> Self {
+    fn child(nodes: &WidgetNodes, parent: usize, widget: &impl Widget) -> (Self, ChildPlacement) {
         let container = &nodes[parent];
         let first = &nodes[container.jump];
         let second = &nodes[first.jump];
@@ -160,26 +176,30 @@ impl WidgetNode {
         } else {
             parent
         };
-        let index = nodes.len();
-        let container = &mut nodes[parent];
-        let bounds = container
-            .children
-            .place(container.visual.bounds, widget.layout());
-        Self {
+        let mut placement = container.children;
+        let (position, size) = placement.place(container.visual.bounds, widget.layout());
+        let child = Self {
+            id: nodes.next_id(),
             parent,
             depth: container.depth + 1,
             jump,
             last_child: None,
-            previous_sibling: container.last_child.replace(index),
+            previous_sibling: container.last_child,
+            next_sibling: None,
             children: ChildPlacement::new(widget.container_layout()),
-            visual: Visual::new(bounds),
+            local: InternalWidgetState::default(),
+            effective: container.effective,
+            visual: Visual::new(position, size, container.visual.scene_position),
             components: Vec::new(),
-        }
+        };
+        (child, placement)
     }
 
     fn contains_pointer(&self, position: Vec2) -> bool {
         let visual = &self.visual;
-        (visual.accepts_input || self.components.len() > 1)
+        let position = position - visual.scene_position;
+        self.effective.visible
+            && (visual.accepts_input || self.components.len() > 1)
             && visual.path.as_ref().map_or_else(
                 || visual.bounds.contains(position),
                 |path| {
@@ -206,10 +226,13 @@ pub struct UiScene {
     id: Uuid,
     target: Handle<Image>,
     scale_factor: f64,
-    nodes: Vec<WidgetNode>,
+    nodes: WidgetNodes,
+    removed_visuals: RemovedVisuals,
     output: Option<SceneOutput>,
     pending_updates: Vec<usize>,
     pointer: Option<Vec2>,
+    pointer_blocked: bool,
+    hit: Option<usize>,
     hovered: Option<usize>,
     pressed: Option<PointerCapture>,
 }
@@ -220,10 +243,13 @@ impl UiScene {
             id: Uuid::new_v4(),
             target,
             scale_factor: 1.,
-            nodes: vec![WidgetNode::root()],
+            nodes: WidgetNodes::new(),
+            removed_visuals: RemovedVisuals::default(),
             output: None,
             pending_updates: Vec::new(),
             pointer: None,
+            pointer_blocked: false,
+            hit: None,
             hovered: None,
             pressed: None,
         }
@@ -240,47 +266,83 @@ impl UiScene {
         self.node_id(0)
     }
 
-    fn index(&self, id: NodeId) -> usize {
-        assert_eq!(id.scene, self.id, "widget belongs to another scene");
-        id.index
+    fn index(&self, id: NodeId) -> Result<usize, SceneError> {
+        if id.scene != self.id {
+            return Err(SceneError::WrongScene);
+        }
+        if !self.nodes.contains(id.index) {
+            return Err(SceneError::WidgetRemoved);
+        }
+        Ok(id.index)
     }
 
-    /// Insert a widget under this scene's root or another widget.
-    /// An explicit position overrides the parent's container layout.
-    pub fn add<W: Widget>(&mut self, parent: impl Into<NodeId>, widget: W) -> WidgetId<W> {
-        let parent = self.index(parent.into());
-        let index = self.nodes.len();
-        let child = WidgetNode::child(&mut self.nodes, parent, &widget);
+    fn build_child<W: Widget>(&mut self, child: WidgetNode, widget: W) -> WidgetId<W> {
+        let node = self.node_id(child.id);
         self.nodes.push(child);
-        let node = self.node_id(index);
         let parts = widget.build(&mut WidgetBuilder { scene: self, node });
         self.mount(node, widget, parts)
     }
 
+    fn link_child(&mut self, child: NodeId, placement: ChildPlacement) {
+        let node = &self.nodes[child.index];
+        let parent = node.parent;
+        if let Some(previous) = node.previous_sibling {
+            self.nodes[previous].next_sibling = Some(child.index);
+        }
+        self.nodes[parent].last_child = Some(child.index);
+        self.nodes[parent].children = placement;
+    }
+
+    /// Insert a widget under this scene's root or another widget.
+    /// An explicit position overrides the parent's container layout.
+    pub fn add<W: Widget>(
+        &mut self,
+        parent: impl Into<NodeId>,
+        widget: W,
+    ) -> Result<WidgetId<W>, SceneError> {
+        let parent = self.index(parent.into())?;
+        let (child, placement) = WidgetNode::child(&self.nodes, parent, &widget);
+        if !child.visual.scene_position.is_finite() {
+            return Err(SceneError::InvalidPosition);
+        }
+
+        // Building can append descendants. Validate the entire new branch before
+        // publishing it to the parent or running sync and hover callbacks.
+        let first = child.id;
+        let id = self.build_child(child, widget);
+        let end = self.nodes.next_id();
+        if (first + 1..end).any(|index| !self.nodes[index].visual.scene_position.is_finite()) {
+            self.nodes.discard_from(first);
+            return Err(SceneError::InvalidPosition);
+        }
+        self.link_child(id.node, placement);
+        for index in (first..end).rev() {
+            self.sync(index, 0);
+            self.consider_hover(index);
+        }
+        Ok(id)
+    }
+
     /// Share pointer input with the widget and its existing behaviors.
     ///
-    /// Returns an error without changing the scene for a foreign ID or the scene root.
+    /// Returns an error without changing the scene for a foreign ID, a removed widget or the scene root.
     pub fn attach<B: Behavior>(
         &mut self,
         widget: impl Into<NodeId>,
         behavior: B,
-    ) -> Result<BehaviorId<B>, AttachError> {
+    ) -> Result<BehaviorId<B>, SceneError> {
         let node = widget.into();
-        if node.scene != self.id {
-            return Err(AttachError::WrongScene);
-        }
-        if node.index == 0 {
-            return Err(AttachError::SceneRoot);
-        }
-        Ok(self.mount(node, behavior, ()))
+        self.widget_index(node)?;
+        let id = self.mount(node, behavior, ());
+        self.sync(node.index, id.slot);
+        self.consider_hover(node.index);
+        Ok(id)
     }
 
     fn mount<W: Widget, K>(&mut self, node: NodeId, widget: W, parts: W::Parts) -> UiId<W, K> {
         let components = &mut self.nodes[node.index].components;
         let slot = components.len();
         components.push(Box::new(MountedWidget { widget, parts }));
-        self.sync(node.index, slot);
-        self.consider_hover(node.index);
         UiId {
             node,
             slot,
@@ -289,11 +351,10 @@ impl UiScene {
     }
 
     /// Borrow a widget or attachment. Mutations sync when the borrow ends.
-    pub fn get<T: Widget, K>(&mut self, id: UiId<T, K>) -> UiMut<'_, T> {
-        self.index(id.node);
+    pub fn get<T: Widget, K>(&mut self, id: UiId<T, K>) -> Result<UiMut<'_, T>, SceneError> {
+        self.index(id.node)?;
         view::borrow_component(
-            &mut self.nodes,
-            0,
+            self.nodes.borrow(),
             &mut self.pending_updates,
             self.hovered,
             id,
@@ -301,31 +362,31 @@ impl UiScene {
     }
 
     /// Read state through a shared scene reference.
-    pub fn read<T: Widget, K>(&self, id: UiId<T, K>) -> &T {
-        &self.mounted(id).widget
+    pub fn read<T: Widget, K>(&self, id: UiId<T, K>) -> Result<&T, SceneError> {
+        Ok(&self.mounted(id)?.widget)
     }
 
     /// Borrow the parts returned by this widget's build, such as child IDs.
-    pub fn parts<W: Widget>(&self, id: WidgetId<W>) -> &W::Parts {
-        &self.mounted(id).parts
+    pub fn parts<W: Widget>(&self, id: WidgetId<W>) -> Result<&W::Parts, SceneError> {
+        Ok(&self.mounted(id)?.parts)
     }
 
-    fn mounted<T: Widget, K>(&self, id: UiId<T, K>) -> &MountedWidget<T> {
-        let component = &self.nodes[self.index(id.node)].components[id.slot];
-        (component.as_ref() as &dyn Any)
-            .downcast_ref()
-            .expect("typed ID must match its slot")
+    fn mounted<T: Widget, K>(&self, id: UiId<T, K>) -> Result<&MountedWidget<T>, SceneError> {
+        self.nodes[self.index(id.node)?]
+            .components
+            .get(id.slot)
+            .and_then(|component| (component.as_ref() as &dyn Any).downcast_ref())
+            .ok_or(SceneError::InvalidComponent)
     }
 
-    pub fn hovered(&self, id: impl Into<NodeId>) -> bool {
-        self.hovered == Some(self.index(id.into()))
+    pub fn hovered(&self, id: impl Into<NodeId>) -> Result<bool, SceneError> {
+        Ok(self.hovered == Some(self.widget_index(id.into())?))
     }
 
     fn sync(&mut self, index: usize, slot: usize) {
         let node = self.node_id(index);
         let (components, mut view) = view::borrow_node(
-            &mut self.nodes,
-            0,
+            self.nodes.borrow(),
             &mut self.pending_updates,
             self.hovered,
             node,
@@ -367,13 +428,67 @@ impl UiScene {
     }
 
     fn consider_hover(&mut self, index: usize) {
-        if self
-            .pointer
-            .is_some_and(|position| self.nodes[index].contains_pointer(position))
-            && self.hovered.is_none_or(|top| self.paints_above(index, top))
+        if !self.pointer_blocked
+            && self
+                .pointer
+                .is_some_and(|position| self.nodes[index].contains_pointer(position))
+            && self.hit.is_none_or(|top| self.paints_above(index, top))
         {
-            self.set_hovered(Some(index));
+            self.set_hit(Some(index));
         }
+    }
+
+    fn hit_in_subtree(&self, root: usize, position: Vec2) -> Option<usize> {
+        let mut index = self.last_descendant(root);
+        loop {
+            let node = &self.nodes[index];
+            if node.contains_pointer(position) {
+                return Some(index);
+            }
+            if index == root {
+                return None;
+            }
+            index = match node.previous_sibling {
+                Some(sibling) => self.last_descendant(sibling),
+                None => node.parent,
+            };
+        }
+    }
+
+    fn local_hit(&self, position: Option<Vec2>) -> Option<usize> {
+        if self.pointer_blocked {
+            return None;
+        }
+        self.hit_test(position?)
+    }
+
+    fn refresh_hit(&mut self, root: usize) {
+        let Some(position) = self.pointer.filter(|_| !self.pointer_blocked) else {
+            return;
+        };
+        // Only losing the previous hit can uncover an unrelated branch.
+        if self.hit.is_some_and(|hit| self.in_subtree(root, hit)) {
+            self.set_hit(self.hit_test(position));
+        } else if self.nodes[root].effective.visible
+            && let Some(candidate) = self.hit_in_subtree(root, position)
+            && self.hit.is_none_or(|top| self.paints_above(candidate, top))
+        {
+            self.set_hit(Some(candidate));
+        }
+    }
+
+    // Preorder traversal without a stack. Skip descendants of unchanged branches.
+    fn next_in_subtree(&self, root: usize, mut index: usize, descend: bool) -> Option<usize> {
+        if descend && let Some(child) = self.nodes[index].last_child {
+            return Some(child);
+        }
+        while index != root {
+            if let Some(sibling) = self.nodes[index].previous_sibling {
+                return Some(sibling);
+            }
+            index = self.nodes[index].parent;
+        }
+        None
     }
 
     fn last_descendant(&self, mut index: usize) -> usize {
@@ -384,21 +499,12 @@ impl UiScene {
     }
 
     fn hit_test(&self, position: Vec2) -> Option<usize> {
-        let mut index = self.last_descendant(0);
-        while index != 0 {
-            let node = &self.nodes[index];
-            if node.contains_pointer(position) {
-                return Some(index);
-            }
-            index = match node.previous_sibling {
-                Some(sibling) => self.last_descendant(sibling),
-                None => node.parent,
-            };
-        }
-        None
+        self.hit_in_subtree(0, position)
     }
 
-    fn set_hovered(&mut self, hovered: Option<usize>) -> bool {
+    fn set_hit(&mut self, hit: Option<usize>) -> bool {
+        self.hit = hit;
+        let hovered = hit.filter(|&index| self.nodes[index].effective.enabled);
         if self.hovered == hovered {
             return false;
         }
@@ -414,9 +520,14 @@ impl UiScene {
 
     fn dispatch(&mut self, press: &PointerCapture, event: PointerEvent) -> bool {
         let node = self.node_id(press.index);
+        let origin = self.nodes[press.index].visual.scene_position;
+        let event = match event {
+            PointerEvent::Press(point) => PointerEvent::Press(point - origin),
+            PointerEvent::Drag(point) => PointerEvent::Drag(point - origin),
+            other => other,
+        };
         let (components, mut view) = view::borrow_node(
-            &mut self.nodes,
-            0,
+            self.nodes.borrow(),
             &mut self.pending_updates,
             self.hovered,
             node,
@@ -433,14 +544,14 @@ impl UiScene {
         if self.pointer == position {
             return false;
         }
-        let hovered = position.and_then(|position| self.hit_test(position));
-        self.update_pointer(position, hovered)
+        let hit = self.local_hit(position);
+        self.update_pointer(position, hit)
     }
 
-    fn update_pointer(&mut self, position: Option<Vec2>, hovered: Option<usize>) -> bool {
+    fn update_pointer(&mut self, position: Option<Vec2>, hit: Option<usize>) -> bool {
         let moved = self.pointer != position;
         self.pointer = position;
-        let changed = self.set_hovered(hovered);
+        let changed = self.set_hit(hit);
         if moved
             && let Some(position) = position
             && let Some(mut press) = self.pressed.take()
@@ -452,10 +563,11 @@ impl UiScene {
         changed
     }
 
+    /// Returns true when a widget consumes the press, including a disabled hit.
     pub fn press(&mut self) -> bool {
         self.cancel_press();
         let (Some(index), Some(position)) = (self.hovered, self.pointer) else {
-            return false;
+            return self.hit.is_some();
         };
         let press = PointerCapture {
             index,
