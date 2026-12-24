@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_render"] }
+bevy = { workspace = true, features = ["ui_bevy_render", "bevy_picking"] }
 grafo = "0.20.0"
+thiserror = "2"
