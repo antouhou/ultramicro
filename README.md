@@ -40,7 +40,7 @@ Standalone `UiScene::new` targets use manual `move_pointer`, `press`, `release` 
 Implement [`Widget`](src/lib.rs) on your type. No registration required.
 
 1. `layout` sets parent-relative bounds in logical pixels. Children stack vertically by default.
-2. `build` runs once. Store IDs on your widget for anything `sync` needs to access later.
+2. `build` runs once and returns the IDs `sync` needs as `Self::Parts`. Use `()` if there are none.
    Static parts stay visible even if you discard their IDs.
    - `builder.add(child)` returns a `WidgetId<W>` for a child widget. Use `view.get(id)` to call its methods.
    - `builder.shape(path, color)` returns a `ShapeId` for a filled Lyon path. A slider saves its thumb's ID so `view.set_offset(id, position)` can move it as the value changes.
@@ -62,7 +62,7 @@ during setup and save its `BehaviorId<Clickable>` alongside the label ID.
 ```rust
 let card = scene.add(scene.root(), Card::new().size(160., 48.));
 let label = scene.add(card, Label::new("Select"));
-let click = scene.attach(card, Clickable::new());
+let click = scene.attach(card, Clickable::new())?;
 ```
 
 In `Update`, use the behavior ID to consume the click and the widget

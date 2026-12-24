@@ -1,4 +1,4 @@
-use crate::{NodeId, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode};
+use crate::{NodeId, PointerEvent, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode};
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
     Color,
@@ -235,13 +235,36 @@ impl WidgetView<'_> {
     }
 }
 
+pub(super) struct MountedWidget<W: Widget> {
+    pub widget: W,
+    pub parts: W::Parts,
+}
+
+// A node can store different widget types, each paired with its own parts.
+pub(super) trait ErasedWidget: Any + Send + Sync {
+    fn sync(&self, view: &mut WidgetView<'_>);
+    fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool;
+}
+
+impl<W: Widget> ErasedWidget for MountedWidget<W> {
+    fn sync(&self, view: &mut WidgetView<'_>) {
+        self.widget.sync(&self.parts, view);
+    }
+
+    fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool {
+        let consumed = self.widget.input(event, view.bounds());
+        self.sync(view);
+        consumed
+    }
+}
+
 pub(super) fn borrow_node<'a>(
     nodes: &'a mut [WidgetNode],
     start: usize,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
     node: NodeId,
-) -> (&'a mut [Box<dyn Widget>], WidgetView<'a>) {
+) -> (&'a mut [Box<dyn ErasedWidget>], WidgetView<'a>) {
     let (before, following_nodes) = nodes.split_at_mut(node.index - start + 1);
     let current = &mut before[node.index - start];
     (
@@ -264,11 +287,11 @@ pub(super) fn borrow_component<'a, T: Widget, K>(
     id: UiId<T, K>,
 ) -> UiMut<'a, T> {
     let (components, view) = borrow_node(nodes, start, pending_updates, hovered, id.node);
-    let value = (components[id.slot].as_mut() as &mut dyn Any)
+    let mounted = (components[id.slot].as_mut() as &mut dyn Any)
         .downcast_mut()
         .expect("typed ID must match its slot");
     UiMut {
-        value,
+        mounted,
         view,
         needs_sync: false,
     }

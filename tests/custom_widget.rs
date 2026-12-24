@@ -1,9 +1,9 @@
 use bevy::prelude::Handle;
+use std::mem;
 use ultramicro::{Card, Label, Slider, UiScene, Widget, WidgetBuilder, WidgetId, WidgetView};
 
 struct HealthBar {
     health: u32,
-    caption: Option<WidgetId<Label>>,
 }
 
 impl HealthBar {
@@ -13,14 +13,14 @@ impl HealthBar {
 }
 
 impl Widget for HealthBar {
-    fn build(&mut self, builder: &mut WidgetBuilder<'_>) {
-        assert!(self.caption.is_none());
-        self.caption = Some(builder.add(Label::new("")));
+    type Parts = WidgetId<Label>;
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
+        builder.add(Label::new(""))
     }
 
-    fn sync(&self, view: &mut WidgetView<'_>) {
-        view.get(self.caption.unwrap())
-            .set_text(&self.health.to_string());
+    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) {
+        view.get(*caption).set_text(&self.health.to_string());
     }
 }
 
@@ -29,17 +29,26 @@ fn custom_widget_updates_its_child_alongside_builtin_siblings() {
     let mut scene = UiScene::new(Handle::default());
     let root = scene.root();
     let card = scene.add(root, Card::new().size(240., 120.));
-    let health = scene.add(
-        card,
-        HealthBar {
-            health: 100,
-            caption: None,
-        },
-    );
-    let caption = scene.read(health).caption.unwrap();
+    let health = scene.add(card, HealthBar { health: 100 });
+    let caption = *scene.parts(health);
+    assert_eq!(scene.read(caption).text(), "100");
     let slider = scene.add(card, Slider::new(-10., 10.));
     scene.get(slider).set_value(5.);
     scene.get(health).take_damage(15);
     assert_eq!(scene.read(caption).text(), "85");
     assert_eq!(scene.get(slider).value(), 5.);
+}
+
+#[test]
+fn swapping_widget_state_between_scenes_keeps_the_original_captions() {
+    let mut left = UiScene::new(Handle::default());
+    let mut right = UiScene::new(Handle::default());
+    let first = left.add(left.root(), HealthBar { health: 100 });
+    let second = right.add(right.root(), HealthBar { health: 40 });
+    let first_caption = *left.parts(first);
+    let second_caption = *right.parts(second);
+
+    mem::swap(&mut *left.get(first), &mut *right.get(second));
+    assert_eq!(left.read(first_caption).text(), "40");
+    assert_eq!(right.read(second_caption).text(), "100");
 }

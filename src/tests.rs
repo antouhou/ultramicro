@@ -24,11 +24,43 @@ impl Behavior for Toggle {
 }
 
 #[test]
+fn attaching_to_the_scene_root_leaves_it_empty() {
+    let mut scene = UiScene::new(Handle::default());
+    let root = scene.root();
+    assert!(matches!(
+        scene.attach(root, Clickable::new()),
+        Err(AttachError::SceneRoot)
+    ));
+    assert!(scene.nodes[root.index].components.is_empty());
+}
+
+#[test]
+fn attaching_to_a_foreign_widget_does_not_activate_the_local_widget() {
+    let mut scene = UiScene::new(Handle::default());
+    let mut other = UiScene::new(Handle::default());
+    let local = scene.add(scene.root(), Card::new());
+    let foreign = other.add(other.root(), Card::new());
+    scene.move_pointer(Some(Vec2::splat(16.)));
+
+    assert!(matches!(
+        scene.attach(foreign, Clickable::new()),
+        Err(AttachError::WrongScene)
+    ));
+    assert!(!scene.hovered(local));
+    assert!(!scene.press());
+
+    let click = scene.attach(local, Clickable::new()).unwrap();
+    assert!(scene.press());
+    scene.release();
+    assert!(scene.get(click).clicked());
+}
+
+#[test]
 fn typed_attachments_share_input_and_preserve_independent_state() {
     let mut scene = UiScene::new(Handle::default());
     let widget = scene.add(scene.root(), Card::new().size(100., 60.));
-    let toggle = scene.attach(widget, Toggle(false));
-    let click = scene.attach(widget, Clickable::new());
+    let toggle = scene.attach(widget, Toggle(false)).unwrap();
+    let click = scene.attach(widget, Clickable::new()).unwrap();
     scene.move_pointer(Some(Vec2::splat(30.)));
     scene.press();
     scene.release();
@@ -129,8 +161,8 @@ fn drag_captures_the_pointer_and_clamps_without_clicking_other_widgets() {
 fn click_and_drag_can_share_a_visual_without_a_track() {
     let mut ui = UiScene::new(Handle::default());
     let id = ui.add(ui.root(), Card::new().size(100., 60.));
-    let click = ui.attach(id, Clickable::new());
-    let drag = ui.attach(id, HorizontalDrag::new(0., 1.));
+    let click = ui.attach(id, Clickable::new()).unwrap();
+    let drag = ui.attach(id, HorizontalDrag::new(0., 1.)).unwrap();
     ui.add(id, Label::new("Decoration"));
     ui.move_pointer(Some(Vec2::new(50., 30.)));
     ui.press();
@@ -170,7 +202,7 @@ fn matching_slots_in_another_scene_cannot_alias() {
     let mut second = UiScene::new(Handle::default());
     let bounds = Rect::new(0., 0., 100., 60.);
     let widget = first.add_button(bounds, "First");
-    let click = first.attach(widget, Clickable::new());
+    let click = first.attach(widget, Clickable::new()).unwrap();
     second.add_button(bounds, "Second");
     second.get(click).clicked();
 }
@@ -181,7 +213,7 @@ fn attaching_during_capture_only_participates_in_the_next_press() {
     let widget = scene.add_button(Rect::new(0., 0., 100., 60.), "First");
     scene.move_pointer(Some(Vec2::splat(30.)));
     scene.press();
-    let late = scene.attach(widget, Clickable::new());
+    let late = scene.attach(widget, Clickable::new()).unwrap();
     scene.release();
     assert!(!scene.get(late).clicked());
     scene.press();
@@ -189,19 +221,18 @@ fn attaching_during_capture_only_participates_in_the_next_press() {
     assert!(scene.get(late).clicked());
 }
 
-struct HoverLabel(Option<TextId>);
+struct HoverLabel;
 
 impl Widget for HoverLabel {
-    fn build(&mut self, builder: &mut WidgetBuilder<'_>) {
+    type Parts = TextId;
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         builder.enable_input();
-        self.0 = Some(builder.text(builder.bounds(), ""));
+        builder.text(builder.bounds(), "")
     }
 
-    fn sync(&self, view: &mut WidgetView<'_>) {
-        view.set_text(
-            self.0.unwrap(),
-            if view.hovered() { "Inside" } else { "Outside" },
-        );
+    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) {
+        view.set_text(*caption, if view.hovered() { "Inside" } else { "Outside" });
     }
 }
 
@@ -216,11 +247,11 @@ fn caption(scene: &UiScene, id: WidgetId<HoverLabel>) -> &str {
 fn hover_follows_branch_order_even_when_a_child_is_added_late() {
     let mut scene = UiScene::new(Handle::default());
     let back = scene.add(scene.root(), Card::new().size(100., 100.));
-    let first = scene.add(back, HoverLabel(None));
+    let first = scene.add(back, HoverLabel);
     scene.move_pointer(Some(Vec2::splat(20.)));
     assert_eq!(caption(&scene, first), "Inside");
     let front = scene.add(scene.root(), Card::new().at(0., 0.).size(100., 100.));
-    let second = scene.add(front, HoverLabel(None));
+    let second = scene.add(front, HoverLabel);
     assert_eq!(caption(&scene, first), "Outside");
     assert_eq!(caption(&scene, second), "Inside");
     let late = scene.add(back, Button::new("Late").at(0., 0.));
@@ -264,12 +295,12 @@ fn incremental_hover_agrees_with_hit_testing_across_deep_overlapping_branches() 
     let root = scene.root();
     let mut back = scene.add(root, Card::new().at(0., 0.));
     let mut front = scene.add(root, Card::new().at(0., 0.));
-    scene.attach(front, Clickable::new());
+    scene.attach(front, Clickable::new()).unwrap();
     for _ in 0..256 {
         front = scene.add(front, Card::new().at(0., 0.));
-        scene.attach(front, Clickable::new());
+        scene.attach(front, Clickable::new()).unwrap();
         back = scene.add(back, Card::new().at(0., 0.));
-        scene.attach(back, Clickable::new());
+        scene.attach(back, Clickable::new()).unwrap();
         assert!(scene.hovered(front));
     }
     let top = scene.add(front, Button::new("Top").at(0., 0.));
