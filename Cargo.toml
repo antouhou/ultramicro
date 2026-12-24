@@ -2,3 +2,7 @@
 name = "ultramicro"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_render"] }
+grafo = "0.20.0"
