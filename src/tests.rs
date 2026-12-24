@@ -325,3 +325,97 @@ fn captured_drag_reaches_both_endpoints_of_an_asymmetric_range() {
     scene.move_pointer(Some(Vec2::new(200., 16.)));
     assert_eq!(scene.read(slider).value(), 1.);
 }
+
+fn bounds(scene: &UiScene, id: impl Into<NodeId>) -> Rect {
+    scene.nodes[id.into().index].visual.bounds
+}
+
+#[test]
+fn nested_rows_and_columns_advance_past_positioned_children_and_keep_their_size() {
+    let mut scene = UiScene::new(Handle::default());
+    let column = scene.add(
+        scene.root(),
+        Column::new().at(20., 30.).size(400., 100.).spacing(6.),
+    );
+    let row = scene.add(column, Row::new().at(10., 8.).size(360., 48.).spacing(8.));
+    scene.add(row, Button::new("Cancel").size(80., 48.));
+    let apply = scene.add(row, Button::new("Apply"));
+    scene.add(row, Button::new("Back").at(0., 0.).size(40., 40.));
+    let label = scene.add(row, Label::new("Preview"));
+    let next = scene.add(column, Label::new("Status"));
+    let below = scene.add(scene.root(), Card::new());
+
+    assert_eq!(bounds(&scene, apply), Rect::new(118., 38., 278., 86.));
+    assert_eq!(bounds(&scene, label), Rect::new(286., 38., 446., 70.));
+    assert_eq!(bounds(&scene, next), Rect::new(20., 92., 420., 124.));
+    assert_eq!(bounds(&scene, below), Rect::new(0., 130., 160., 162.));
+    scene.move_pointer(Some(Vec2::new(114., 60.)));
+    assert!(!scene.press());
+    scene.move_pointer(Some(Vec2::new(150., 60.)));
+    assert!(scene.press());
+    scene.release();
+    assert!(scene.get(apply).clicked());
+}
+
+#[test]
+fn stack_overlays_buttons_but_leaves_empty_space_inactive() {
+    let mut scene = UiScene::new(Handle::default());
+    let stack = scene.add(scene.root(), Stack::new().at(40., 50.).size(240., 90.));
+    let back = scene.add(stack, Button::new("Back"));
+    let front = scene.add(stack, Button::new("Front").size(80., 48.));
+    scene.move_pointer(Some(Vec2::new(80., 74.)));
+    assert!(scene.press());
+    assert_eq!(scene.release(), Some(front.into()));
+    scene.move_pointer(Some(Vec2::new(160., 74.)));
+    assert!(scene.hovered(back));
+    scene.move_pointer(Some(Vec2::new(240., 74.)));
+    assert!(!scene.press());
+}
+
+#[test]
+fn grid_uses_equal_columns_and_starts_each_row_below_the_lowest_child() {
+    assert!(matches!(Grid::new(0), Err(ZeroColumns)));
+    let mut scene = UiScene::new(Handle::default());
+    let grid = scene.add(
+        scene.root(),
+        Grid::new(2)
+            .unwrap()
+            .at(20., 30.)
+            .size(210., 200.)
+            .spacing(10., 6.),
+    );
+    let first = scene.add(grid, Button::new("First").size(70., 48.));
+    let second = scene.add(grid, Label::new("Second"));
+    let third = scene.add(grid, Label::new("Third"));
+    let fourth = scene.add(grid, Button::new("Fourth").at(120., 60.).size(60., 40.));
+    let fifth = scene.add(grid, Label::new("Fifth"));
+    assert_eq!(bounds(&scene, first), Rect::new(20., 30., 90., 78.));
+    assert_eq!(bounds(&scene, second), Rect::new(130., 30., 230., 62.));
+    assert_eq!(bounds(&scene, third), Rect::new(20., 84., 120., 116.));
+    assert_eq!(bounds(&scene, fourth), Rect::new(140., 90., 200., 130.));
+    assert_eq!(bounds(&scene, fifth), Rect::new(20., 136., 120., 168.));
+}
+
+struct Toolbar;
+
+impl Widget for Toolbar {
+    type Parts = WidgetId<Button>;
+
+    fn container_layout(&self) -> ContainerLayout {
+        ContainerLayout::Row { spacing: 4. }
+    }
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
+        builder.add(Button::new("Open"))
+    }
+}
+
+#[test]
+fn custom_container_layout_applies_to_children_added_during_build_and_later() {
+    let mut scene = UiScene::new(Handle::default());
+    let toolbar = scene.add(scene.root(), Toolbar);
+    let open = *scene.parts(toolbar);
+    let save = scene.add(toolbar, Button::new("Save"));
+    assert_eq!(bounds(&scene, open), Rect::new(0., 0., 160., 48.));
+    assert_eq!(bounds(&scene, save), Rect::new(164., 0., 324., 48.));
+}

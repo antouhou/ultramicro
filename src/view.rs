@@ -1,4 +1,6 @@
-use crate::{NodeId, PointerEvent, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode};
+use crate::{
+    ContainerLayout, NodeId, PointerEvent, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode,
+};
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
     Color,
@@ -24,14 +26,64 @@ impl WidgetLayout {
         self
     }
 
-    pub(super) fn resolve(self, parent: &mut WidgetNode) -> Rect {
-        let offset = self.offset.unwrap_or(Vec2::new(0., parent.next_y));
-        let width = parent.visual.bounds.width();
-        let size = self
-            .size
-            .unwrap_or(Vec2::new(if width > 0. { width } else { 160. }, 32.));
-        parent.next_y = parent.next_y.max(offset.y + size.y);
-        let min = parent.visual.bounds.min + offset;
+    fn resolve(self, offset: Vec2, width: f32) -> (Vec2, Vec2) {
+        (
+            self.offset.unwrap_or(offset),
+            self.size.unwrap_or(Vec2::new(width, 32.)),
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ChildPlacement {
+    container_layout: ContainerLayout,
+    next: f32,
+    grid_column: usize,
+    row_bottom: f32,
+}
+
+impl ChildPlacement {
+    pub(super) fn new(container_layout: ContainerLayout) -> Self {
+        Self {
+            container_layout,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn place(&mut self, parent: Rect, layout: WidgetLayout) -> Rect {
+        let width = if parent.width() > 0. {
+            parent.width()
+        } else {
+            160.
+        };
+        let (offset, size) = match self.container_layout {
+            ContainerLayout::Column { spacing } => {
+                let (offset, size) = layout.resolve(Vec2::new(0., self.next), width);
+                self.next = self.next.max(offset.y + size.y + spacing);
+                (offset, size)
+            }
+            ContainerLayout::Row { spacing } => {
+                let (offset, size) = layout.resolve(Vec2::new(self.next, 0.), 160.);
+                self.next = self.next.max(offset.x + size.x + spacing);
+                (offset, size)
+            }
+            ContainerLayout::Stack => layout.resolve(Vec2::ZERO, width),
+            ContainerLayout::Grid { columns, spacing } => {
+                let gaps = (columns.get() - 1) as f32 * spacing.x;
+                let cell_width = (parent.width() - gaps).max(0.) / columns.get() as f32;
+                let x = self.grid_column as f32 * (cell_width + spacing.x);
+                let (offset, size) = layout.resolve(Vec2::new(x, self.next), cell_width);
+                self.row_bottom = self.row_bottom.max(offset.y + size.y);
+                self.grid_column += 1;
+                if self.grid_column == columns.get() {
+                    self.grid_column = 0;
+                    self.next = self.row_bottom + spacing.y;
+                    self.row_bottom = self.next;
+                }
+                (offset, size)
+            }
+        };
+        let min = parent.min + offset;
         Rect::from_corners(min, min + size)
     }
 }

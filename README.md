@@ -40,6 +40,7 @@ Standalone `UiScene::new` targets use manual `move_pointer`, `press`, `release` 
 Implement [`Widget`](src/lib.rs) on your type. No registration required.
 
 1. `layout` sets parent-relative bounds in logical pixels. Children stack vertically by default.
+   Use `Row`, `Column`, `Stack` or `Grid` as parents, or override `container_layout` on your widget.
 2. `build` runs once and returns the IDs `sync` needs as `Self::Parts`. Use `()` if there are none.
    Static parts stay visible even if you discard their IDs.
    - `builder.add(child)` returns a `WidgetId<W>` for a child widget. Use `view.get(id)` to call its methods.

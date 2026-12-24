@@ -7,6 +7,7 @@ use bevy::{
         renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue},
     },
 };
+pub use containers::{Column, ContainerLayout, Grid, Row, Stack, ZeroColumns};
 pub use grafo;
 use grafo::lyon::{
     algorithms::hit_test,
@@ -21,12 +22,13 @@ use std::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
-use view::{ErasedWidget, MountedWidget, Visual};
+use view::{ChildPlacement, ErasedWidget, MountedWidget, Visual};
 pub use view::{ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
 pub use widgets::{Button, Card, Label, Slider};
 pub use window::WindowUi;
 
 mod behavior;
+mod containers;
 mod renderer;
 mod view;
 mod widgets;
@@ -68,6 +70,11 @@ pub trait Widget: Any + Send + Sync {
 
     fn layout(&self) -> WidgetLayout {
         WidgetLayout::default()
+    }
+
+    /// Choose how to place direct children as they are added.
+    fn container_layout(&self) -> ContainerLayout {
+        ContainerLayout::default()
     }
 
     /// Create visuals and children once and return the parts needed for updates.
@@ -123,7 +130,7 @@ struct WidgetNode {
     jump: usize,
     last_child: Option<usize>,
     previous_sibling: Option<usize>,
-    next_y: f32,
+    children: ChildPlacement,
     visual: Visual,
     components: Vec<Box<dyn ErasedWidget>>,
 }
@@ -136,13 +143,13 @@ impl WidgetNode {
             jump: 0,
             last_child: None,
             previous_sibling: None,
-            next_y: 0.,
+            children: ChildPlacement::default(),
             visual: Visual::new(Rect::default()),
             components: Vec::new(),
         }
     }
 
-    fn child(nodes: &mut [Self], parent: usize, layout: WidgetLayout) -> Self {
+    fn child(nodes: &mut [Self], parent: usize, widget: &impl Widget) -> Self {
         let container = &nodes[parent];
         let first = &nodes[container.jump];
         let second = &nodes[first.jump];
@@ -155,14 +162,16 @@ impl WidgetNode {
         };
         let index = nodes.len();
         let container = &mut nodes[parent];
-        let bounds = layout.resolve(container);
+        let bounds = container
+            .children
+            .place(container.visual.bounds, widget.layout());
         Self {
             parent,
             depth: container.depth + 1,
             jump,
             last_child: None,
             previous_sibling: container.last_child.replace(index),
-            next_y: 0.,
+            children: ChildPlacement::new(widget.container_layout()),
             visual: Visual::new(bounds),
             components: Vec::new(),
         }
@@ -237,11 +246,11 @@ impl UiScene {
     }
 
     /// Insert a widget under this scene's root or another widget.
-    /// Children stack vertically unless their layout specifies a position.
+    /// An explicit position overrides the parent's container layout.
     pub fn add<W: Widget>(&mut self, parent: impl Into<NodeId>, widget: W) -> WidgetId<W> {
         let parent = self.index(parent.into());
         let index = self.nodes.len();
-        let child = WidgetNode::child(&mut self.nodes, parent, widget.layout());
+        let child = WidgetNode::child(&mut self.nodes, parent, &widget);
         self.nodes.push(child);
         let node = self.node_id(index);
         let parts = widget.build(&mut WidgetBuilder { scene: self, node });
