@@ -5,7 +5,7 @@ use crate::{
 use bevy::prelude::{Rect, Vec2, error};
 use grafo::{Color, lyon::path::Path};
 
-fn report_sync_error(error: SceneError) {
+pub(crate) fn report_sync_error(error: SceneError) {
     error!("Failed to update widget part: {error}");
 }
 

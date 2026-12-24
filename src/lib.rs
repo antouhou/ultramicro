@@ -14,7 +14,12 @@ use grafo::lyon::{
     math::{self, Box2D},
     path::{FillRule, Path, Winding, builder::BorderRadii},
 };
+pub use grafo::{
+    BlendMode, CubicResampler, Fill, Gradient, ShapeTextureFitMode as ImageFit, TextureMipmapMode,
+    TextureSampling,
+};
 use grafo::{Scene, SceneContext, SceneCreationError, WgpuBackendError, WgpuRenderTarget};
+pub use paint::{Paint, Texture};
 pub use placement::{Align, Anchor, Padding, Placed};
 use removal::RemovedVisuals;
 use renderer::SceneOutput;
@@ -35,6 +40,7 @@ pub use window::WindowUi;
 
 mod behavior;
 mod containers;
+mod paint;
 mod placement;
 mod position;
 mod removal;
@@ -283,6 +289,7 @@ pub struct UiScene {
     nodes: WidgetNodes,
     removed_visuals: RemovedVisuals,
     output: Option<SceneOutput>,
+    attachment_failed: bool,
     pending_updates: Vec<usize>,
     pointer: Option<Vec2>,
     pointer_blocked: bool,
@@ -300,6 +307,7 @@ impl UiScene {
             nodes: WidgetNodes::new(),
             removed_visuals: RemovedVisuals::default(),
             output: None,
+            attachment_failed: false,
             pending_updates: Vec::new(),
             pointer: None,
             pointer_blocked: false,

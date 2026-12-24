@@ -4,6 +4,8 @@ use bevy::tasks;
 use grafo::PixmapMut;
 
 mod drawing;
+mod gpu_images;
+mod paint;
 
 fn nodes<W>(ui: &UiScene, id: WidgetId<W>) -> Vec<usize> {
     let visual = &ui.nodes[id.node.index].visual;
@@ -27,33 +29,30 @@ fn caption<W>(ui: &UiScene, id: WidgetId<W>) -> &Caption {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn appending_and_hovering_preserve_existing_subtrees() -> Result {
-    let mut renderer = UiRenderer {
-        context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
-        next_shape_key: 0,
-    };
+    let mut renderer = drawing::renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let first = ui.add_button(Rect::new(0., 0., 160., 48.), "First");
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 108))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, first);
     let child = drawn
         .scene
         .add_cached_shape(0, Some(original[0]), ShapeDrawOptions::new())?;
     ui.move_pointer(Some(Vec2::splat(24.)));
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.resize((1, 1));
     ui.get(first)?.set_text("First");
     assert!(ui.pending_updates.is_empty());
     ui.get(first)?.set_text("Intermediate");
     ui.get(first)?.set_text("Updated");
     assert_eq!(ui.pending_updates, [first.node.index]);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(caption(&ui, first).buffer.lines[0].text(), "Updated");
     assert!(ui.pending_updates.is_empty());
     let second = ui.add_button(Rect::new(0., 60., 120., 108.), "Second");
     ui.move_pointer(Some(Vec2::new(60., 80.)));
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert!(ui.hovered(second)?);
     assert_eq!(renderer.next_shape_key, 2);
     assert_eq!(nodes(&ui, first), original);
@@ -75,17 +74,14 @@ fn appending_and_hovering_preserve_existing_subtrees() -> Result {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn dragging_updates_the_cached_thumb_and_preserves_the_label() -> Result {
-    let mut renderer = UiRenderer {
-        context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
-        next_shape_key: 0,
-    };
+    let mut renderer = drawing::renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let card = ui.add(ui.root(), Card::new().size(160., 72.))?;
     let label = ui.add(card, Label::new("Zoom"))?;
     let zoom = ui.add(card, Slider::new(-10., 10.))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 72))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, zoom);
     let text = nodes(&ui, label);
     ui.get(label)?.set_text("Distance");
@@ -94,7 +90,7 @@ fn dragging_updates_the_cached_thumb_and_preserves_the_label() -> Result {
     ui.move_pointer(Some(Vec2::new(112., 52.)));
     ui.move_pointer(Some(Vec2::new(144., 52.)));
     assert_eq!(ui.pending_updates, [label.node.index, zoom.node.index]);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(nodes(&ui, zoom), original);
     assert_eq!(renderer.next_shape_key, 3);
     assert_eq!(ui.get(zoom)?.value(), 10.);
@@ -102,7 +98,7 @@ fn dragging_updates_the_cached_thumb_and_preserves_the_label() -> Result {
     let thumb = &ui.nodes[zoom.node.index].visual.parts[1];
     let transform = thumb.transform.as_deref().unwrap();
     assert_eq!(transform.position_relative_to_parent.0, 48.);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(nodes(&ui, zoom), original);
     assert_eq!(nodes(&ui, label), text);
     assert_eq!(caption(&ui, label).buffer.lines[0].text(), "Distance");
@@ -142,34 +138,31 @@ fn label_centers_both_lines_inside_the_button() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn hiding_a_subtree_keeps_its_nodes_and_shows_the_latest_visuals() -> Result {
-    let mut renderer = UiRenderer {
-        context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
-        next_shape_key: 0,
-    };
+    let mut renderer = drawing::renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let card = ui.add(ui.root(), Card::new().size(160., 72.))?;
     let label = ui.add(card, Label::new("Zoom"))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 72))?;
     let mut pixels = vec![0; 160 * 72 * 4];
     let size = drawn.scene.size();
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, label);
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     let before = pixels.clone();
     assert!(before.iter().any(|&v| v != 0));
 
     ui.set_visible(card, false)?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     assert!(pixels.iter().all(|&v| v == 0));
     ui.get(label)?.set_text("Distance");
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     assert!(pixels.iter().all(|&v| v == 0));
 
     ui.set_visible(card, true)?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     assert!(pixels.iter().any(|&v| v != 0));
     assert_ne!(pixels, before);
@@ -180,11 +173,8 @@ fn hiding_a_subtree_keeps_its_nodes_and_shows_the_latest_visuals() -> Result {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn moving_a_hidden_parent_translates_cached_shapes_and_text_together() -> Result {
-    let mut renderer = UiRenderer {
-        context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
-        next_shape_key: 0,
-    };
+    let mut renderer = drawing::renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let panel = ui.add(ui.root(), Card::new().at(8., 8.).size(160., 72.))?;
     let label = ui.add(panel, Label::new("Distance"))?;
@@ -192,7 +182,7 @@ fn moving_a_hidden_parent_translates_cached_shapes_and_text_together() -> Result
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(384, 96))?;
     let size = drawn.scene.size();
     let mut pixels = vec![0; 384 * 96 * 4];
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let label_nodes = nodes(&ui, label);
     let slider_nodes = nodes(&ui, slider);
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
@@ -201,11 +191,11 @@ fn moving_a_hidden_parent_translates_cached_shapes_and_text_together() -> Result
 
     ui.set_visible(panel, false)?;
     ui.set_position(panel, Vec2::new(200., 8.))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     assert!(pixels.iter().all(|&v| v == 0));
     ui.set_visible(panel, true)?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
     for (old, new) in before
         .as_chunks::<{ 384 * 4 }>()
@@ -225,11 +215,8 @@ fn moving_a_hidden_parent_translates_cached_shapes_and_text_together() -> Result
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn removing_a_dirty_subtree_releases_its_shapes_and_preserves_other_widgets() -> Result {
-    let mut renderer = UiRenderer {
-        context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
-        next_shape_key: 0,
-    };
+    let mut renderer = drawing::renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let panel = ui.add(ui.root(), Card::new().at(8., 8.).size(160., 72.))?;
     let survivor = ui.add_button(Rect::new(200., 8., 360., 56.), "Keep");
@@ -238,7 +225,7 @@ fn removing_a_dirty_subtree_releases_its_shapes_and_preserves_other_widgets() ->
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(384, 96))?;
     let size = drawn.scene.size();
     let mut pixels = vec![0; 384 * 96 * 4];
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, survivor);
     assert_eq!(drawn.shape_keys.len(), 4);
     drawn.scene.render(PixmapMut::bgra8(&mut pixels, size)?)?;
@@ -257,7 +244,7 @@ fn removing_a_dirty_subtree_releases_its_shapes_and_preserves_other_widgets() ->
     ui.get(slider)?.set_value(5.);
     assert!(!ui.pending_updates.is_empty());
     ui.remove(panel)?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert!(ui.pending_updates.is_empty());
     assert_eq!(drawn.shape_keys.len(), 1);
     assert_eq!(nodes(&ui, survivor), original);

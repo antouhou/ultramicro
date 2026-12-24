@@ -20,15 +20,16 @@ impl Widget for Swatch {
     }
 }
 
-fn renderer() -> Result<UiRenderer> {
+pub(super) fn renderer() -> Result<UiRenderer> {
     Ok(UiRenderer {
         context: tasks::block_on(SceneContext::try_new())?,
         fonts: FontSystem::new(),
         next_shape_key: 0,
+        textures: TextureCache::default(),
     })
 }
 
-fn pixels(drawn: &mut DrawnScene) -> Result<Vec<[u8; 4]>> {
+pub(super) fn pixels(drawn: &mut DrawnScene) -> Result<Vec<[u8; 4]>> {
     let size = drawn.scene.size();
     let mut pixels = vec![[0; 4]; (size.0 * size.1) as usize];
     drawn
@@ -58,10 +59,11 @@ impl Widget for EmptyShapes {
 #[ignore = "requires a GPU adapter"]
 fn empty_shapes_draw_no_pixels() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     ui.add(ui.root(), EmptyShapes)?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::splat(32))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert!(pixels(&mut drawn)?.iter().all(|pixel| *pixel == [0; 4]));
     Ok(())
 }
@@ -70,6 +72,7 @@ fn empty_shapes_draw_no_pixels() -> Result {
 #[ignore = "requires a GPU adapter"]
 fn shapes_overlap_in_draw_order_and_the_line_can_be_recolored() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let swatch = ui.add(
         ui.root(),
@@ -78,7 +81,7 @@ fn shapes_overlap_in_draw_order_and_the_line_can_be_recolored() -> Result {
         },
     )?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(80, 40))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, swatch);
     let before = pixels(&mut drawn)?;
     // BGRA samples away from antialiased edges.
@@ -92,7 +95,7 @@ fn shapes_overlap_in_draw_order_and_the_line_can_be_recolored() -> Result {
     assert_eq!(before[20 * 80 + 78], [0; 4]);
 
     ui.get(swatch)?.line = Color::rgb(255, 0, 0);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let after = pixels(&mut drawn)?;
     assert_eq!(after[20 * 80 + 56], [0, 0, 255, 255]);
     assert_eq!(after[13 * 80 + 52], before[13 * 80 + 52]);
@@ -126,11 +129,12 @@ impl Widget for Badge {
 #[ignore = "requires a GPU adapter"]
 fn scaling_parts_preserves_text_layout_and_cached_nodes() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let badge = ui.add(ui.root(), Badge::default())?;
     ui.set_position(badge, Vec2::new(16., 12.))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 64))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, badge);
     let before = pixels(&mut drawn)?;
     assert_eq!(before[22 * 160 + 26], [0, 0, 255, 255]);
@@ -141,7 +145,7 @@ fn scaling_parts_preserves_text_layout_and_cached_nodes() -> Result {
         .with_position_relative_to_parent(4., 8.);
     ui.get(badge)?.transform = transform.clone();
     assert!(!caption(&ui, badge).needs_shape);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let after = pixels(&mut drawn)?;
     // Quadrilateral at (28, 28)..(60, 36), glyphs centered near (124, 34).
     assert_eq!(after[22 * 160 + 26], [0; 4]);
@@ -159,10 +163,10 @@ fn scaling_parts_preserves_text_layout_and_cached_nodes() -> Result {
     ui.get(badge)?.transform = transform;
     assert!(ui.pending_updates.is_empty());
     ui.get(badge)?.transform = Transform::scale(0., 1.);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert!(pixels(&mut drawn)?.iter().all(|pixel| *pixel == [0; 4]));
     ui.get(badge)?.transform = Transform::new();
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(pixels(&mut drawn)?, before);
     assert_eq!(nodes(&ui, badge), original);
     assert_eq!(renderer.next_shape_key, 1);
@@ -173,6 +177,7 @@ fn scaling_parts_preserves_text_layout_and_cached_nodes() -> Result {
 #[ignore = "requires a GPU adapter"]
 fn perspective_and_pivot_stay_local_when_a_widget_moves() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let transform = Transform::new()
         .with_origin(16., 16.)
@@ -189,7 +194,7 @@ fn perspective_and_pivot_stay_local_when_a_widget_moves() -> Result {
     let projected = transform.compose_2(&Transform::new());
     for offset in [Vec2::ZERO, Vec2::new(80., 24.)] {
         ui.set_position(badge, offset)?;
-        drawn.apply(&mut ui, &mut renderer)?;
+        drawn.apply(&mut ui, &mut renderer, &images)?;
         let image = pixels(&mut drawn)?;
         let point = |x, y| {
             let (x, y) = projected.transform_local_point2d_to_world(x, y);
@@ -206,6 +211,7 @@ fn perspective_and_pivot_stay_local_when_a_widget_moves() -> Result {
 #[ignore = "requires a GPU adapter"]
 fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let panel = ui.add(ui.root(), Stack::new().at(16., 8.))?;
     let badge = ui.add(
@@ -218,7 +224,7 @@ fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
     let sibling = ui.add(ui.root(), Badge::default())?;
     ui.set_position(sibling, Vec2::new(12., 64.))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(304, 112))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, badge);
     let before = pixels(&mut drawn)?;
     assert_eq!(before[24 * 304 + 40], [0, 0, 255, 255]);
@@ -237,7 +243,7 @@ fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
     ui.set_transform(badge, Transform::scale(2., 1.))?;
     assert_eq!(ui.pending_updates, [badge.node.index]);
     assert!(!caption(&ui, badge).needs_shape);
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let after = pixels(&mut drawn)?;
     // The transformed red rect spans (68, 36)..(116, 68), with text centered at (212, 60).
     assert_eq!(after[24 * 304 + 40], [0; 4]);
@@ -262,10 +268,10 @@ fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
         assert!(visual.local_transform.is_none());
         assert!(visual.world_transform.is_none());
     }
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(pixels(&mut drawn)?[24 * 304 + 40], [0; 4]);
     ui.set_visible(panel, true)?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     assert_eq!(pixels(&mut drawn)?, before);
     assert_eq!(nodes(&ui, badge), original);
     assert_eq!(renderer.next_shape_key, 2);
@@ -276,6 +282,7 @@ fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
 #[ignore = "requires a GPU adapter"]
 fn resizing_moves_the_cached_button_and_its_hit_region_together() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     ui.set_viewport_size(Vec2::new(160., 64.))?;
     let panel = ui.add(
@@ -288,13 +295,13 @@ fn resizing_moves_the_cached_button_and_its_hit_region_together() -> Result {
     let button = ui.add(panel, Button::new("").size(64., 32.))?;
     ui.set_transform(panel, Transform::scale(0.5, 1.))?;
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 64))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let original = nodes(&ui, button);
     assert_eq!(pixels(&mut drawn)?[32 * 160 + 92][3], 255);
 
     ui.set_viewport_size(Vec2::new(256., 64.))?;
     drawn.scene.resize((256, 64));
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let image = pixels(&mut drawn)?;
     assert_eq!(nodes(&ui, button), original);
     for (x, inside) in [(92, false), (188, true), (220, false)] {
@@ -309,6 +316,7 @@ fn resizing_moves_the_cached_button_and_its_hit_region_together() -> Result {
 #[ignore = "requires a GPU adapter"]
 fn tilted_button_hit_region_matches_the_rendered_shape() -> Result {
     let mut renderer = renderer()?;
+    let images = Assets::default();
     let mut ui = UiScene::new(Handle::default());
     let panel = ui.add(ui.root(), Stack::new().at(80., 40.))?;
     let button = ui.add(panel, Button::new("").at(16., 8.).size(80., 40.))?;
@@ -322,7 +330,7 @@ fn tilted_button_hit_region_matches_the_rendered_shape() -> Result {
         .with_position_relative_to_parent(80., 40.)
         .compose_2(&Transform::new());
     let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(256, 160))?;
-    drawn.apply(&mut ui, &mut renderer)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
     let image = pixels(&mut drawn)?;
     for (x, y, inside) in [
         (56., 28., true),

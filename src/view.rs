@@ -1,6 +1,6 @@
 use crate::{
-    Anchor, ContainerLayout, NodeId, Padding, Placed, PointerEvent, SceneError, Transform, UiId,
-    UiMut, UiScene, Widget, WidgetId, WidgetNode, position, storage::NodeSlice,
+    Anchor, ContainerLayout, NodeId, Padding, Paint, Placed, PointerEvent, SceneError, Transform,
+    UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode, position, storage::NodeSlice,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
@@ -158,7 +158,7 @@ pub(crate) enum Drawing {
     Shape {
         shape: Shape,
         draw_mode: DrawMode,
-        color: Color,
+        paint: Paint,
         key: Option<u64>,
     },
     Text(Box<Caption>),
@@ -215,8 +215,8 @@ impl Visual {
 /// A shape or text part belonging to a single widget.
 #[derive(Clone, Copy)]
 pub struct PartId {
-    owner: NodeId,
-    slot: usize,
+    pub(crate) owner: NodeId,
+    pub(crate) slot: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -284,27 +284,32 @@ impl WidgetBuilder<'_> {
         }
     }
 
-    fn push_shape(&mut self, shape: Shape, draw_mode: DrawMode, color: Color) -> ShapeId {
+    fn push_shape(
+        &mut self,
+        shape: Shape,
+        draw_mode: DrawMode,
+        paint: impl Into<Paint>,
+    ) -> ShapeId {
         ShapeId(self.push(Drawing::Shape {
             shape,
             draw_mode,
-            color,
+            paint: paint.into(),
             key: None,
         }))
     }
 
-    pub fn shape(&mut self, path: Path, color: Color) -> ShapeId {
-        self.push_shape(Shape::path(path), DrawMode::Fill, color)
+    pub fn shape(&mut self, path: Path, paint: impl Into<Paint>) -> ShapeId {
+        self.push_shape(Shape::path(path), DrawMode::Fill, paint)
     }
 
-    pub fn rect(&mut self, bounds: Rect, color: Color) -> ShapeId {
-        self.rounded_rect(bounds, 0., color)
+    pub fn rect(&mut self, bounds: Rect, paint: impl Into<Paint>) -> ShapeId {
+        self.rounded_rect(bounds, 0., paint)
     }
 
     /// Grafo fits the corner radius to the rectangle.
-    pub fn rounded_rect(&mut self, bounds: Rect, radius: f32, color: Color) -> ShapeId {
+    pub fn rounded_rect(&mut self, bounds: Rect, radius: f32, paint: impl Into<Paint>) -> ShapeId {
         if bounds.is_empty() || !bounds.size().is_finite() || !radius.is_finite() {
-            return self.shape(Path::new(), color);
+            return self.shape(Path::new(), paint);
         }
         let corners = [bounds.min.into(), bounds.max.into()];
         let shape = if radius <= 0. {
@@ -312,22 +317,22 @@ impl WidgetBuilder<'_> {
         } else {
             Shape::rounded_rect(corners, BorderRadii::new(radius))
         };
-        self.push_shape(shape, DrawMode::Fill, color)
+        self.push_shape(shape, DrawMode::Fill, paint)
     }
 
-    pub fn circle(&mut self, center: Vec2, radius: f32, color: Color) -> ShapeId {
+    pub fn circle(&mut self, center: Vec2, radius: f32, paint: impl Into<Paint>) -> ShapeId {
         if radius <= 0. || !(center.abs() + radius).is_finite() {
-            return self.shape(Path::new(), color);
+            return self.shape(Path::new(), paint);
         }
         let mut path = Path::builder();
         path.add_circle(math::point(center.x, center.y), radius, Winding::Positive);
-        self.shape(path.build(), color)
+        self.shape(path.build(), paint)
     }
 
     /// Stroke a segment with flat ends, centered on the given points.
-    pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) -> ShapeId {
+    pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, paint: impl Into<Paint>) -> ShapeId {
         if from == to || !from.is_finite() || !to.is_finite() || width <= 0. || !width.is_finite() {
-            return self.shape(Path::new(), color);
+            return self.shape(Path::new(), paint);
         }
         let shape = Shape::builder()
             .begin(from.into())
@@ -335,7 +340,7 @@ impl WidgetBuilder<'_> {
             .end()
             .build()
             .with_stroke(StrokeGeometryOptions::new(width));
-        self.push_shape(shape, DrawMode::Stroke, color)
+        self.push_shape(shape, DrawMode::Stroke, paint)
     }
 
     pub fn text(&mut self, bounds: Rect, text: impl Into<String>) -> TextId {
@@ -422,12 +427,22 @@ impl WidgetView<'_> {
         Ok(())
     }
 
-    pub fn set_color(&mut self, ShapeId(id): ShapeId, value: Color) -> Result<(), SceneError> {
+    pub fn set_color(&mut self, id: ShapeId, value: Color) -> Result<(), SceneError> {
+        self.set_paint(id, value)
+    }
+
+    /// Replace all paint layers without changing the shape or its transform.
+    pub fn set_paint(
+        &mut self,
+        ShapeId(id): ShapeId,
+        value: impl Into<Paint>,
+    ) -> Result<(), SceneError> {
         self.check_owner(id.owner)?;
-        if let Drawing::Shape { color, .. } = &mut self.visual.parts[id.slot].drawing
-            && *color != value
+        let value = value.into();
+        if let Drawing::Shape { paint, .. } = &mut self.visual.parts[id.slot].drawing
+            && *paint != value
         {
-            *color = value;
+            *paint = value;
             self.mark_dirty(id.slot);
         }
         Ok(())

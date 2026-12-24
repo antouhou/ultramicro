@@ -1,19 +1,21 @@
 use crate::{
-    UiScene,
+    NodeId, PartId, UiScene,
     view::{Caption, Drawing, Visual, VisualPart},
     window,
 };
 use bevy::{
-    ecs::{error::ResultSeverityExt, system::SystemState},
-    platform::collections::HashSet,
+    ecs::{
+        error::ResultSeverityExt, lifecycle::HookContext, system::SystemState, world::DeferredWorld,
+    },
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems,
         render_asset::RenderAssets,
-        render_resource::TextureViewId,
+        render_resource::{DefaultImageSamplerDescriptor, TextureViewId},
         renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue},
         sync_component::{SyncComponent, SyncComponentPlugin},
-        sync_world::RenderEntity,
+        sync_world::{MainEntity, RenderEntity},
         texture::GpuImage,
     },
 };
@@ -23,7 +25,11 @@ use grafo::{
     cosmic_text::{Align, Attrs, CacheKey, FontSystem, Shaping, Weight},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
+use textures::{TextureBinding, TextureCache};
 use thiserror::Error;
+
+mod image_conversion;
+mod textures;
 
 #[derive(Debug, Error)]
 enum RendererError {
@@ -38,12 +44,15 @@ struct UiRenderer {
     context: SceneContext,
     fonts: FontSystem,
     next_shape_key: u64,
+    textures: TextureCache,
 }
 
 struct DrawnScene {
     scene: Scene,
     target: Handle<Image>,
     shape_keys: HashSet<u64>,
+    texture_bindings: HashMap<u64, TextureBinding>,
+    render_entity: Option<Entity>,
     last_view: Option<TextureViewId>,
 }
 
@@ -116,13 +125,15 @@ impl VisualPart {
         renderer: &mut UiRenderer,
         root: usize,
         widget: TransformInstance,
+        images: &Assets<Image>,
+        location: PartId,
     ) -> Result {
         let transform = self.scene_transform(widget);
         match &mut self.drawing {
             Drawing::Shape {
                 shape,
                 draw_mode,
-                color,
+                paint,
                 key,
             } => {
                 let key = match *key {
@@ -133,9 +144,10 @@ impl VisualPart {
                         loaded
                     }
                 };
-                let options = ShapeDrawOptions::new()
+                let options = renderer
+                    .textures
+                    .paint(drawn, images, key, location, paint)
                     .draw_mode(*draw_mode)
-                    .color(*color)
                     .transform(transform);
                 if let Some(node) = self.node {
                     drawn.scene.replace_with_cached_shape(node, key, options)?;
@@ -167,6 +179,8 @@ impl Visual {
         renderer: &mut UiRenderer,
         parent: Option<usize>,
         visible: bool,
+        images: &Assets<Image>,
+        owner: NodeId,
     ) -> Result {
         // The empty clip is active only while the subtree is hidden.
         let bounds = [(0., 0.); 2];
@@ -194,9 +208,16 @@ impl Visual {
             Some(world) => TransformInstance::from_cols(world.rows_world()),
             None => TransformInstance::translation(self.scene_position.x, self.scene_position.y),
         };
-        for part in &mut self.parts {
+        for (slot, part) in self.parts.iter_mut().enumerate() {
             if self.transform_dirty || part.node.is_none() || part.is_dirty {
-                part.apply(drawn, renderer, root, widget)?;
+                part.apply(
+                    drawn,
+                    renderer,
+                    root,
+                    widget,
+                    images,
+                    PartId { owner, slot },
+                )?;
             }
         }
         self.transform_dirty = false;
@@ -212,8 +233,17 @@ impl DrawnScene {
             scene,
             target,
             shape_keys: HashSet::default(),
+            texture_bindings: HashMap::default(),
+            render_entity: None,
             last_view: None,
         })
+    }
+
+    fn release_textures(&mut self) {
+        self.render_entity = None;
+        for binding in self.texture_bindings.values_mut() {
+            binding.release();
+        }
     }
 
     fn load_shape(&mut self, renderer: &mut UiRenderer, shape: &Shape) -> Result<u64> {
@@ -224,7 +254,12 @@ impl DrawnScene {
         Ok(key)
     }
 
-    fn apply(&mut self, ui: &mut UiScene, renderer: &mut UiRenderer) -> Result {
+    fn apply(
+        &mut self,
+        ui: &mut UiScene,
+        renderer: &mut UiRenderer,
+        images: &Assets<Image>,
+    ) -> Result {
         if self.scene.scale_factor() != ui.scale_factor {
             self.scene.change_scale_factor(ui.scale_factor)?;
             self.last_view = None;
@@ -235,6 +270,7 @@ impl DrawnScene {
             for key in removed.shapes.drain(..) {
                 self.scene.remove_shape(key);
                 self.shape_keys.remove(&key);
+                self.texture_bindings.remove(&key);
             }
             self.last_view = None;
         }
@@ -243,17 +279,19 @@ impl DrawnScene {
                 ui.pending_updates.pop();
                 continue;
             }
+            let owner = ui.node_id(index);
             let node = &mut ui.nodes[index];
             node.visual
-                .apply(self, renderer, None, node.local.visible)?;
+                .apply(self, renderer, None, node.local.visible, images, owner)?;
             ui.pending_updates.pop();
             self.last_view = None;
         }
         while let Some(index) = ui.nodes.next_unattached() {
             let parent = ui.nodes[ui.nodes[index].parent].visual.root;
+            let owner = ui.node_id(index);
             let node = &mut ui.nodes[index];
             node.visual
-                .apply(self, renderer, parent, node.local.visible)?;
+                .apply(self, renderer, parent, node.local.visible, images, owner)?;
             ui.nodes.mark_attached();
             self.last_view = None;
         }
@@ -263,11 +301,28 @@ impl DrawnScene {
 
 // The UI owns the scene even while detached from a Bevy entity.
 #[derive(Component, Clone)]
+#[component(on_discard = SceneOutput::release_textures)]
 pub struct SceneOutput(Arc<Mutex<DrawnScene>>);
 
 impl SceneOutput {
     fn lock(&self) -> Result<MutexGuard<'_, DrawnScene>, RendererError> {
         self.0.lock().map_err(|_| RendererError::ScenePoisoned)
+    }
+
+    // A detached UiScene retains its parts and nodes for later reattachment.
+    fn release_textures(world: DeferredWorld, context: HookContext) {
+        let Some(output) = world.get::<Self>(context.entity) else {
+            return;
+        };
+        match output.lock() {
+            Ok(mut drawn) => {
+                // A swap can attach the same scene elsewhere before this discard runs.
+                if drawn.render_entity == Some(context.entity) {
+                    drawn.release_textures();
+                }
+            }
+            Err(error) => error!("Failed to release UI textures: {error}"),
+        }
     }
 }
 
@@ -282,6 +337,7 @@ fn initialize_renderer(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     renderer: Option<Res<UiRenderer>>,
+    sampler: Res<DefaultImageSamplerDescriptor>,
 ) -> Result {
     if let Some(renderer) = renderer {
         if renderer.context.device() != device.wgpu_device() {
@@ -293,19 +349,23 @@ fn initialize_renderer(
         context: super::init(&instance, &adapter, &device, &queue)?,
         fonts: FontSystem::new(),
         next_shape_key: 0,
+        textures: TextureCache::new(sampler.0.clone()),
     });
     Ok(())
 }
 
-type ChangedScenes = SystemState<(
+type SceneExtractionState = SystemState<(
     Res<'static, Assets<Image>>,
-    Query<'static, 'static, (RenderEntity, &'static mut UiScene), Changed<UiScene>>,
+    MessageReader<'static, 'static, AssetEvent<Image>>,
+    Query<'static, 'static, (Ref<'static, RenderEntity>, &'static mut UiScene)>,
 )>;
 
 fn update_output(
     ui: &mut UiScene,
     images: &Assets<Image>,
     renderer: &mut UiRenderer,
+    attachment: Option<Entity>,
+    updates: &[PartId],
 ) -> Result<(SceneOutput, bool)> {
     let output = match &ui.output {
         Some(output) => output.clone(),
@@ -319,7 +379,24 @@ fn update_output(
     };
     let needs_render = {
         let mut drawn = output.lock()?;
-        drawn.apply(ui, renderer)?;
+        if let Some(entity) = attachment {
+            drawn.render_entity = Some(entity);
+            // Disabled and detached scenes can miss asset events while retaining their output.
+            for binding in drawn.texture_bindings.values() {
+                binding.location.invalidate(ui);
+            }
+        } else {
+            for update in updates {
+                update.invalidate(ui);
+            }
+        }
+        if let Err(error) = drawn.apply(ui, renderer, images) {
+            // A failed attachment never installs the component that releases texture bindings.
+            if attachment.is_some() {
+                drawn.release_textures();
+            }
+            return Err(error);
+        }
         drawn.last_view.is_none()
     };
     Ok((output, needs_render))
@@ -329,31 +406,71 @@ fn update_output(
 fn extract_scenes(
     mut commands: Commands,
     mut main: ResMut<MainWorld>,
-    mut state: Local<Option<ChangedScenes>>,
+    mut state: Local<Option<SceneExtractionState>>,
     mut renderer: ResMut<UiRenderer>,
     mut scenes: Query<&mut SceneOutput>,
+    outputs: Query<(Entity, MainEntity), With<SceneOutput>>,
 ) -> Result {
     let state = state.get_or_insert_with(|| SystemState::new(&mut main));
-    let (images, mut changed) = state.get_mut(&mut main)?;
-    for (entity, mut ui) in &mut changed {
+    let (images, mut events, mut scenes_in_main) = state.get_mut(&mut main)?;
+    // Suspend outputs whose owners Bevy has filtered out of the scene query.
+    for (entity, owner) in &outputs {
+        if !scenes_in_main.contains(owner) {
+            commands.entity(entity).remove::<SceneOutput>();
+        }
+    }
+    let affected = renderer.textures.invalidate(events.read());
+    for (entity, mut ui) in &mut scenes_in_main {
+        let updates = affected.get(&ui.id).map(Vec::as_slice).unwrap_or_default();
+        let existing = scenes.get_mut(entity.id()).ok().filter(|current| {
+            ui.output
+                .as_ref()
+                .is_some_and(|output| Arc::ptr_eq(&current.0, &output.0))
+        });
+        // Missing output can mean a scene is resuming or its previous attachment failed.
+        // Retrying an unchanged failure would rebind the same images every frame.
+        let resuming = existing.is_none() && !ui.attachment_failed;
+        if !ui.is_changed() && !entity.is_changed() && !resuming && updates.is_empty() {
+            continue;
+        }
+        let attachment =
+            (ui.is_added() || entity.is_changed() || existing.is_none()).then_some(entity.id());
+        let ui = ui.bypass_change_detection();
+        // The asset events for every scene have already been read.
         let (output, needs_render) =
-            update_output(ui.bypass_change_detection(), &images, &mut renderer).error()?;
-        if let Ok(mut existing) = scenes.get_mut(entity)
-            && Arc::ptr_eq(&existing.0, &output.0)
-        {
+            match update_output(ui, &images, &mut renderer, attachment, updates) {
+                Ok(result) => {
+                    ui.attachment_failed = false;
+                    result
+                }
+                Err(error) => {
+                    error!("Failed to update UI scene {}: {error}", ui.id);
+                    if attachment.is_some() {
+                        ui.attachment_failed = true;
+                        commands.entity(entity.id()).remove::<SceneOutput>();
+                    }
+                    continue;
+                }
+            };
+        if let Some(mut existing) = existing {
             if needs_render {
                 existing.set_changed();
             }
         } else {
-            commands.entity(entity).insert(output);
+            commands.entity(entity.id()).insert(output);
         }
     }
     Ok(())
 }
 
-fn render_scenes(images: Res<RenderAssets<GpuImage>>, scenes: Query<Ref<SceneOutput>>) -> Result {
+fn render_scenes(
+    renderer: Res<UiRenderer>,
+    images: Res<RenderAssets<GpuImage>>,
+    scenes: Query<Ref<SceneOutput>>,
+) -> Result {
+    let changed = renderer.textures.prepare(&renderer.context, &images);
     for output in &scenes {
-        if !output.is_changed() && !images.is_changed() {
+        if !output.is_changed() && !images.is_changed() && changed.is_empty() {
             continue;
         }
         let mut drawn = output.lock().error()?;
@@ -361,7 +478,7 @@ fn render_scenes(images: Res<RenderAssets<GpuImage>>, scenes: Query<Ref<SceneOut
             continue;
         };
         let view = &image.texture_view;
-        if drawn.last_view != Some(view.id()) {
+        if drawn.last_view != Some(view.id()) || !changed.is_disjoint(&drawn.shape_keys) {
             super::render(&mut drawn.scene, view).error()?;
             drawn.last_view = Some(view.id());
         }

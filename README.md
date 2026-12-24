@@ -55,7 +55,9 @@ Implement [`Widget`](src/lib.rs) on your type. No registration required.
 2. `build` runs once and returns the IDs `sync` needs as `Self::Parts`. Use `()` for static parts.
    Paths, text bounds and pointer events use widget-local coordinates.
    - `builder.add(child)` returns a `WidgetId<W>` for a child widget. Use `view.get(id)` to call its methods.
-   - `rect`, `rounded_rect`, `circle`, `line` and `shape` (a filled Lyon path) return a `ShapeId` for `view.set_color`.
+   - `rect`, `rounded_rect`, `circle`, `line` and `shape` accept a color, gradient, image or layered `Paint`. Update the returned `ShapeId` with `view.set_paint`.
+   - Pass a Bevy `Handle<Image>` to `builder.rect(bounds, &icon)` or add `Texture::new(&icon).nearest().size(32., 32.)` for pixel art. Use `.premultiplied()` for opaque or premultiplied images.
+     To release the CPU copy, set `ImageLoaderSettings.asset_usage` to `RenderAssetUsages::RENDER_WORLD` when loading the image in Bevy.
    - `builder.text(bounds, text)` returns a `TextId` for text drawn inside a rectangle. Use `view.set_text(id, text)` to change the caption in place.
 3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes.
 4. In `sync`, check `view.enabled()` for styling and handle errors from part and child access.
