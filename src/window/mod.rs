@@ -1,7 +1,9 @@
 use crate::UiScene;
 use bevy::{
     asset::embedded_asset,
+    camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
+    input::InputSystems,
     prelude::*,
     reflect::TypePath,
     render::render_resource::{
@@ -9,7 +11,8 @@ use bevy::{
         TextureFormat, TextureUsages,
     },
     shader::ShaderRef,
-    window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged},
+    ui::{ComputedStackIndex, UiSystems},
+    window::{PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged},
 };
 
 #[derive(AsBindGroup, Asset, TypePath, Clone)]
@@ -91,20 +94,201 @@ impl UiScene {
     /// Apply a window scale event in order with cursor and button events.
     /// Ignore scales that cannot preserve finite pointer coordinates.
     pub fn set_scale_factor(&mut self, scale: f64) {
-        if self.scale_factor == scale || !(scale as f32).is_normal() || scale <= 0. {
-            return;
-        }
-        let ratio = (self.scale_factor / scale) as f32;
-        if !ratio.is_normal() {
-            return;
-        }
-        let pointer = self.pointer.map(|point| point * ratio);
-        if pointer.is_some_and(|point| !point.is_finite()) {
-            return;
-        }
+        let (scale, pointer) = self.scaled_pointer(scale);
         self.scale_factor = scale;
         self.move_pointer(pointer);
     }
+
+    fn scaled_pointer(&self, scale: f64) -> (f64, Option<Vec2>) {
+        let unchanged = (self.scale_factor, self.pointer);
+        if self.scale_factor == scale || !(scale as f32).is_normal() || scale <= 0. {
+            return unchanged;
+        }
+        let ratio = (self.scale_factor / scale) as f32;
+        if !ratio.is_normal() {
+            return unchanged;
+        }
+        let pointer = self.pointer.map(|point| point * ratio);
+        if pointer.is_some_and(|point| !point.is_finite()) {
+            return unchanged;
+        }
+        (scale, pointer)
+    }
+}
+
+type WindowLayers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut UiScene,
+        &'static ComputedStackIndex,
+        (
+            &'static Visibility,
+            &'static Node,
+            &'static InheritedVisibility,
+            &'static ComputedNode,
+        ),
+    ),
+    With<MaterialNode<SceneTexture>>,
+>;
+
+#[derive(Clone, Copy)]
+enum PointerUpdate {
+    Move(Option<Vec2>),
+    Scale(f64),
+    Refresh,
+}
+
+impl PointerUpdate {
+    fn apply(self, scene: &UiScene) -> (f64, Option<Vec2>) {
+        match self {
+            Self::Move(position) => (scene.scale_factor, position),
+            Self::Scale(scale) => scene.scaled_pointer(scale),
+            Self::Refresh => (scene.scale_factor, scene.pointer),
+        }
+    }
+}
+
+fn is_visible(
+    (visibility, node, inherited, computed): (
+        &Visibility,
+        &Node,
+        &InheritedVisibility,
+        &ComputedNode,
+    ),
+) -> bool {
+    *visibility != Visibility::Hidden
+        && node.display != Display::None
+        && inherited.get()
+        && !computed.is_empty()
+}
+
+// Only the frontmost hit receives hover. A captured drag keeps receiving
+// coordinates even when a different layer covers the pointer.
+fn route_pointer(layers: &mut WindowLayers, update: PointerUpdate) {
+    let hit = layers
+        .iter()
+        .filter_map(|(entity, scene, stack, visibility)| {
+            if !is_visible(visibility) {
+                return None;
+            }
+            let (_, position) = update.apply(scene);
+            let index = scene.hit_test(position?)?;
+            Some((stack.0, entity, index))
+        })
+        .max();
+    for (entity, mut scene, _, visibility) in layers.iter_mut() {
+        let hovered = hit
+            .filter(|(_, target, _)| *target == entity)
+            .map(|(_, _, index)| index);
+        if !is_visible(visibility) && scene.pressed.is_some() {
+            scene.cancel_press();
+        }
+        let (scale, position) = update.apply(&scene);
+        if scene.scale_factor != scale {
+            scene.scale_factor = scale;
+        }
+        if scene
+            .bypass_change_detection()
+            .update_pointer(position, hovered)
+        {
+            scene.set_changed();
+        }
+    }
+}
+
+fn route_button(layers: &mut WindowLayers, pressed: bool) -> bool {
+    route_pointer(layers, PointerUpdate::Refresh);
+    let mut captured = false;
+    for (_, mut scene, ..) in layers.iter_mut() {
+        if pressed {
+            if scene.hovered.is_some() {
+                captured = scene.press();
+            } else if scene.pressed.is_some() {
+                scene.cancel_press();
+            }
+        } else if scene.pressed.is_some() {
+            scene.release();
+        }
+    }
+    captured
+}
+
+fn route_input(
+    mut events: MessageReader<WindowEvent>,
+    window: Single<Entity, With<PrimaryWindow>>,
+    mut layers: WindowLayers,
+    mut buttons: ResMut<ButtonInput<MouseButton>>,
+) {
+    let mut captured_press = false;
+    for event in events.read() {
+        match event {
+            WindowEvent::CursorMoved(event) if event.window == *window => {
+                route_pointer(&mut layers, PointerUpdate::Move(Some(event.position)));
+            }
+            WindowEvent::CursorLeft(event) if event.window == *window => {
+                route_pointer(&mut layers, PointerUpdate::Move(None));
+            }
+            WindowEvent::WindowScaleFactorChanged(event) if event.window == *window => {
+                route_pointer(&mut layers, PointerUpdate::Scale(event.scale_factor));
+            }
+            WindowEvent::WindowFocused(event) if event.window == *window && !event.focused => {
+                for (_, mut scene, ..) in &mut layers {
+                    if scene.pressed.is_some() {
+                        scene.cancel_press();
+                    }
+                }
+            }
+            WindowEvent::MouseButtonInput(event) if event.button == MouseButton::Left => {
+                let primary = event.window == *window;
+                if event.state.is_pressed() {
+                    captured_press = primary && route_button(&mut layers, true);
+                } else if primary {
+                    route_button(&mut layers, false);
+                }
+            }
+            _ => {}
+        }
+    }
+    // ButtonInput is shared across windows. Only the last left press can start a drag.
+    if captured_press {
+        buttons.clear_just_pressed(MouseButton::Left);
+    }
+}
+
+fn refresh_hover(mut layers: WindowLayers) {
+    route_pointer(&mut layers, PointerUpdate::Refresh);
+}
+
+type ChangedLayer = (
+    With<MaterialNode<SceneTexture>>,
+    Or<(
+        Changed<ComputedStackIndex>,
+        Changed<Visibility>,
+        Changed<InheritedVisibility>,
+        Changed<Node>,
+        Changed<ComputedNode>,
+        Changed<UiScene>,
+    )>,
+);
+
+fn install_input(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        route_input
+            .after(InputSystems)
+            .run_if(on_message::<WindowEvent>),
+    )
+    .add_systems(
+        PostUpdate,
+        refresh_hover
+            .after(UiSystems::Stack)
+            .after(UiSystems::Layout)
+            .after(VisibilitySystems::VisibilityPropagate)
+            .after(resize)
+            .run_if(any_match_filter::<ChangedLayer>.or_eager(any_component_removed::<UiScene>)),
+    );
 }
 
 fn resize(
@@ -130,6 +314,7 @@ fn resize(
 
 pub(super) fn install(app: &mut App) {
     embedded_asset!(app, "scene_texture.wesl");
+    install_input(app);
     app.add_plugins(UiMaterialPlugin::<SceneTexture>::default())
         .add_systems(
             PostUpdate,

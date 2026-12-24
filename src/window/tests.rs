@@ -1,6 +1,11 @@
 use super::*;
-use crate::{Button, Slider, WidgetId};
-use bevy::math::DVec2;
+use crate::{Button, Card, Slider, WidgetId};
+use bevy::{
+    ecs::system::RunSystemOnce,
+    input::{ButtonState, mouse::MouseButtonInput},
+    math::DVec2,
+    window::{WindowEvent, WindowFocused},
+};
 
 #[derive(Component)]
 struct Controls {
@@ -111,4 +116,275 @@ fn invalid_scale_during_capture_preserves_the_pointer_and_drag() {
     scene.set_scale_factor(2.);
     scene.move_pointer(Some(Vec2::new(112., 16.)));
     assert_eq!(scene.read(zoom).value(), 5.);
+}
+
+// Headless tests supply the visibility and size normally computed in PostUpdate.
+fn show_layers(world: &mut World) {
+    let mut layers =
+        world.query_filtered::<(&mut InheritedVisibility, &mut ComputedNode), With<UiScene>>();
+    for (mut visibility, mut node) in layers.iter_mut(world) {
+        *visibility = InheritedVisibility::VISIBLE;
+        node.size = Vec2::new(960., 720.);
+    }
+}
+
+fn input_app() -> (App, Entity) {
+    let mut app = App::new();
+    app.init_resource::<Assets<Image>>()
+        .init_resource::<Assets<SceneTexture>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_message::<WindowEvent>()
+        .add_systems(Startup, spawn_controls);
+    super::install_input(&mut app);
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    app.update();
+    show_layers(app.world_mut());
+    (app, window)
+}
+
+fn move_to(app: &mut App, window: Entity, x: f32) {
+    app.world_mut()
+        .write_message(WindowEvent::CursorMoved(CursorMoved {
+            window,
+            position: Vec2::new(x, 48.),
+            delta: None,
+        }));
+}
+
+fn button(app: &mut App, window: Entity, state: ButtonState) {
+    app.world_mut()
+        .write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+            window,
+            button: MouseButton::Left,
+            state,
+        }));
+}
+
+#[test]
+fn routes_ordered_clicks_once_and_consumes_only_the_last_ui_press() {
+    let (mut app, window) = input_app();
+    let other = app.world_mut().spawn(Window::default()).id();
+    move_to(&mut app, window, 80.);
+    move_to(&mut app, other, 300.);
+    for _ in 0..2 {
+        button(&mut app, window, ButtonState::Pressed);
+        button(&mut app, window, ButtonState::Released);
+    }
+    move_to(&mut app, window, 500.);
+    button(&mut app, window, ButtonState::Pressed);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+    let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert_eq!(scene.get(controls.left).take_clicks(), 2);
+    assert!(!scene.get(controls.right).clicked());
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .just_pressed(MouseButton::Left)
+    );
+    move_to(&mut app, window, 300.);
+    button(&mut app, window, ButtonState::Released);
+    button(&mut app, window, ButtonState::Pressed);
+    app.update();
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .just_pressed(MouseButton::Left)
+    );
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert!(!scene.get(controls.right).clicked());
+}
+
+#[test]
+fn routes_scale_leave_and_focus_loss_in_order() {
+    let (mut app, window) = input_app();
+    move_to(&mut app, window, 260.);
+    app.world_mut()
+        .write_message(WindowEvent::WindowScaleFactorChanged(
+            WindowScaleFactorChanged {
+                window,
+                scale_factor: 1.5,
+            },
+        ));
+    button(&mut app, window, ButtonState::Pressed);
+    app.world_mut()
+        .write_message(WindowEvent::CursorLeft(CursorLeft { window }));
+    button(&mut app, window, ButtonState::Released);
+    move_to(&mut app, window, 80.);
+    button(&mut app, window, ButtonState::Pressed);
+    app.world_mut()
+        .write_message(WindowEvent::WindowFocused(WindowFocused {
+            window,
+            focused: false,
+        }));
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+    let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert_eq!(scene.scale_factor, 1.5);
+    assert!(!scene.get(controls.left).clicked());
+    assert!(!scene.get(controls.right).clicked());
+}
+
+#[derive(Component)]
+struct Overlay(WidgetId<Slider>);
+
+fn spawn_overlay(mut ui: WindowUi) {
+    ui.spawn(|scene| {
+        let card = scene.add(scene.root(), Card::new().at(24., 32.).size(160., 32.));
+        Overlay(scene.add(card, Slider::new(-10., 10.)))
+    });
+}
+
+#[test]
+fn topmost_hit_captures_across_layers_and_visibility_changes_restore_hover() {
+    let (mut app, window) = input_app();
+    app.world_mut().run_system_once(spawn_overlay).unwrap();
+    show_layers(app.world_mut());
+    let mut layers = app.world_mut().query::<(Entity, &Overlay)>();
+    let (overlay, slider) = layers
+        .single(app.world())
+        .map(|(entity, overlay)| (entity, overlay.0))
+        .unwrap();
+    app.world_mut()
+        .entity_mut(overlay)
+        .insert(ComputedStackIndex(1));
+    let mut buttons = app.world_mut().query::<(&mut UiScene, &Controls)>();
+
+    move_to(&mut app, window, 104.);
+    button(&mut app, window, ButtonState::Pressed);
+    app.update();
+    let (scene, controls) = buttons.single(app.world()).unwrap();
+    assert!(!scene.hovered(controls.left));
+    assert!(app.world().get::<UiScene>(overlay).unwrap().hovered(slider));
+
+    move_to(&mut app, window, 300.);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+    let (mut scene, controls) = buttons.single_mut(app.world_mut()).unwrap();
+    assert!(scene.hovered(controls.right));
+    assert!(!scene.get(controls.right).clicked());
+    assert_eq!(
+        app.world()
+            .get::<UiScene>(overlay)
+            .unwrap()
+            .read(slider)
+            .value(),
+        10.
+    );
+
+    move_to(&mut app, window, 104.);
+    button(&mut app, window, ButtonState::Pressed);
+    app.update();
+    app.world_mut()
+        .entity_mut(overlay)
+        .insert(Visibility::Hidden);
+    app.update();
+    let (scene, controls) = buttons.single(app.world()).unwrap();
+    assert!(scene.hovered(controls.left));
+    assert!(
+        app.world()
+            .get::<UiScene>(overlay)
+            .unwrap()
+            .pressed
+            .is_none()
+    );
+    app.world_mut()
+        .entity_mut(overlay)
+        .insert(Visibility::Visible);
+    app.update();
+    assert!(app.world().get::<UiScene>(overlay).unwrap().hovered(slider));
+    app.world_mut().despawn(overlay);
+    app.update();
+    let (scene, controls) = buttons.single(app.world()).unwrap();
+    assert!(scene.hovered(controls.left));
+}
+
+#[test]
+fn offscreen_scenes_keep_manual_input_and_idle_motion_does_not_dirty_window_ui() {
+    let (mut app, window) = input_app();
+    let mut manual = UiScene::new(Handle::default());
+    let id = manual.add_button(Rect::new(0., 0., 160., 60.), "Offscreen");
+    let offscreen = app.world_mut().spawn(manual).id();
+    move_to(&mut app, window, 80.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+    let mut manual = app.world_mut().get_mut::<UiScene>(offscreen).unwrap();
+    assert!(!manual.hovered(id));
+    assert!(!manual.get(id).clicked());
+    let mut changed = app
+        .world_mut()
+        .query_filtered::<Entity, (With<Controls>, Changed<UiScene>)>();
+    app.world_mut().clear_trackers();
+    move_to(&mut app, window, 81.);
+    app.world_mut().run_schedule(PreUpdate);
+    assert!(changed.iter(app.world()).next().is_none());
+    let mut query = app.world_mut().query_filtered::<&UiScene, With<Controls>>();
+    let scene = query.single(app.world()).unwrap();
+    assert_eq!(scene.pointer, Some(Vec2::new(81., 48.)));
+}
+
+#[test]
+fn inherited_visibility_and_empty_layout_block_input_without_pointer_motion() {
+    let (mut app, window) = input_app();
+    move_to(&mut app, window, 80.);
+    app.update();
+    let mut query = app.world_mut().query::<(Entity, &UiScene, &Controls)>();
+    let (layer, scene, controls) = query.single(app.world()).unwrap();
+    let left = controls.left;
+    assert!(scene.hovered(left));
+    app.world_mut()
+        .entity_mut(layer)
+        .insert(InheritedVisibility::HIDDEN);
+    app.update();
+    assert!(!app.world().get::<UiScene>(layer).unwrap().hovered(left));
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+    assert!(
+        !app.world_mut()
+            .get_mut::<UiScene>(layer)
+            .unwrap()
+            .get(left)
+            .clicked()
+    );
+    app.world_mut()
+        .entity_mut(layer)
+        .insert(InheritedVisibility::VISIBLE);
+    app.update();
+    assert!(app.world().get::<UiScene>(layer).unwrap().hovered(left));
+    app.world_mut().get_mut::<ComputedNode>(layer).unwrap().size = Vec2::ZERO;
+    app.update();
+    assert!(!app.world().get::<UiScene>(layer).unwrap().hovered(left));
+}
+
+#[test]
+fn later_press_in_another_window_remains_available_to_gameplay() {
+    let (mut app, primary) = input_app();
+    let other = app.world_mut().spawn(Window::default()).id();
+    move_to(&mut app, primary, 80.);
+    button(&mut app, primary, ButtonState::Pressed);
+    button(&mut app, primary, ButtonState::Released);
+    button(&mut app, other, ButtonState::Pressed);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .just_pressed(MouseButton::Left)
+    );
+    let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert_eq!(scene.get(controls.left).take_clicks(), 1);
+    assert!(scene.pressed.is_none());
 }

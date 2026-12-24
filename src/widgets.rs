@@ -112,9 +112,14 @@ impl Button {
         self
     }
 
-    /// Consume a pending click.
+    /// Consume all pending clicks and report whether any occurred.
     pub fn clicked(&mut self) -> bool {
         self.click.clicked()
+    }
+
+    /// Consume all pending clicks, including multiple releases in one input batch.
+    pub fn take_clicks(&mut self) -> usize {
+        self.click.take_clicks()
     }
 
     pub fn set_text(&mut self, text: &str) {

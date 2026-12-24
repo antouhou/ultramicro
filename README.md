@@ -24,12 +24,16 @@ fn setup(mut ui: WindowUi) {
 }
 ```
 
-Query `(&mut UiScene, &Controls)`. Forward [window events](../supergame/src/hat_scene/mod.rs) in order
-via `move_pointer`, `press`, `release` and `set_scale_factor`. Pass `None` on cursor exit.
-Call `cancel_press()` on focus loss.
+`WindowUi` routes primary-window mouse input in `PreUpdate`. The topmost visible
+hit captures the left press and keeps the drag until release or focus loss.
+Captured presses clear Bevy's `just_pressed(MouseButton::Left)` for gameplay.
 
-- `scene.get(controls.reset).clicked()` consumes a click after release.
+Query `(&mut UiScene, &Controls)` with `Changed<UiScene>` in [`Update`](../supergame/src/hat_scene/mod.rs).
+
+- `scene.get(controls.reset).clicked()` consumes pending clicks. Use `take_clicks()` for the count.
 - `scene.get(controls.zoom).set_value(0.)` resets zoom. `scene.read(controls.zoom).value()` reads it.
+
+Standalone `UiScene::new` targets use manual `move_pointer`, `press`, `release` and `cancel_press`.
 
 ## Add a widget
 
@@ -61,7 +65,7 @@ let label = scene.add(card, Label::new("Select"));
 let click = scene.attach(card, Clickable::new());
 ```
 
-After `scene.release()`, use the behavior ID to consume the click and the widget
+In `Update`, use the behavior ID to consume the click and the widget
 ID to update the label.
 
 ```rust

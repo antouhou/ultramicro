@@ -406,10 +406,16 @@ impl UiScene {
         if self.pointer == position {
             return false;
         }
-        self.pointer = position;
         let hovered = position.and_then(|position| self.hit_test(position));
+        self.update_pointer(position, hovered)
+    }
+
+    fn update_pointer(&mut self, position: Option<Vec2>, hovered: Option<usize>) -> bool {
+        let moved = self.pointer != position;
+        self.pointer = position;
         let changed = self.set_hovered(hovered);
-        if let Some(position) = position
+        if moved
+            && let Some(position) = position
             && let Some(mut press) = self.pressed.take()
         {
             press.consumed_drag |= self.dispatch(&press, PointerEvent::Drag(position));

@@ -44,7 +44,7 @@ impl<B: Behavior> Widget for B {
 
 #[derive(Default)]
 pub struct Clickable {
-    clicked: bool,
+    pending_clicks: usize,
 }
 
 impl Clickable {
@@ -52,15 +52,22 @@ impl Clickable {
         Self::default()
     }
 
-    /// Consume a pending click.
+    /// Consume all pending clicks and report whether any occurred.
     pub fn clicked(&mut self) -> bool {
-        mem::take(&mut self.clicked)
+        self.take_clicks() != 0
+    }
+
+    /// Consume the number of clicks received since the previous read.
+    pub fn take_clicks(&mut self) -> usize {
+        mem::take(&mut self.pending_clicks)
     }
 }
 
 impl Behavior for Clickable {
     fn release(&mut self, clicked: bool) {
-        self.clicked |= clicked;
+        if clicked {
+            self.pending_clicks = self.pending_clicks.saturating_add(1);
+        }
     }
 }
 
