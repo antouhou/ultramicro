@@ -534,7 +534,7 @@ fn moving_a_panel_rejects_overflow_in_a_descendant_without_moving_its_siblings()
     );
     assert_eq!(scene.position(panel), Ok(Vec2::ZERO));
     assert_eq!(bounds(&scene, button).min, Vec2::ZERO);
-    assert!(!scene.nodes[button.node.index].visual.position_dirty);
+    assert!(!scene.nodes[button.node.index].visual.transform_dirty);
     assert!(scene.hovered(button).unwrap());
 }
 

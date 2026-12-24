@@ -79,6 +79,12 @@ impl WidgetNodes {
         self.slots.contains_key(&id)
     }
 
+    pub(super) fn parent_and_child(&mut self, id: usize) -> (&WidgetNode, &mut WidgetNode) {
+        let (before, children) = self.entries.split_at_mut(self.slots[&id]);
+        let child = &mut children[0];
+        (&before[self.slots[&child.parent]], child)
+    }
+
     pub(super) fn borrow(&mut self) -> NodeSlice<'_> {
         NodeSlice {
             entries: &mut self.entries,

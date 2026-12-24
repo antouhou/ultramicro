@@ -1,6 +1,6 @@
 use crate::{
     ContainerLayout, NodeId, PointerEvent, SceneError, Transform, UiId, UiMut, UiScene, Widget,
-    WidgetId, WidgetNode, storage::NodeSlice,
+    WidgetId, WidgetNode, position, storage::NodeSlice,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
@@ -117,7 +117,9 @@ pub(crate) struct VisualPart {
 pub(crate) struct Visual {
     pub position: Vec2,
     pub scene_position: Vec2,
-    pub position_dirty: bool,
+    pub(super) local_transform: Option<Box<Transform>>,
+    pub(super) world_transform: Option<Box<Transform>>,
+    pub(super) transform_dirty: bool,
     pub bounds: Rect,
     pub path: Option<Path>,
     pub accepts_input: bool,
@@ -135,11 +137,13 @@ impl Visual {
         }
     }
 
-    pub fn new(position: Vec2, size: Vec2, parent_position: Vec2) -> Self {
+    pub(super) fn new(position: Vec2, size: Vec2) -> Self {
         Self {
             position,
-            scene_position: parent_position + position,
-            position_dirty: false,
+            scene_position: position,
+            local_transform: None,
+            world_transform: None,
+            transform_dirty: false,
             bounds: Rect::from_corners(Vec2::ZERO, size),
             path: None,
             accepts_input: false,
@@ -383,14 +387,7 @@ impl WidgetView<'_> {
         if part.transform.as_deref().unwrap_or(&identity) == &transform {
             return Ok(());
         }
-        if !transform
-            .rows_world()
-            .into_iter()
-            .flatten()
-            .all(f32::is_finite)
-        {
-            return Err(SceneError::InvalidTransform);
-        }
+        position::validate_transform(&transform)?;
         match &mut part.transform {
             Some(value) => **value = transform,
             None => part.transform = Some(Box::new(transform)),

@@ -161,7 +161,7 @@ impl WidgetNode {
             children: ChildPlacement::default(),
             local: InternalWidgetState::default(),
             effective: InternalWidgetState::default(),
-            visual: Visual::new(Vec2::ZERO, Vec2::ZERO, Vec2::ZERO),
+            visual: Visual::new(Vec2::ZERO, Vec2::ZERO),
             components: Vec::new(),
         }
     }
@@ -179,6 +179,8 @@ impl WidgetNode {
         };
         let mut placement = container.children;
         let (position, size) = placement.place(container.visual.bounds, widget.layout());
+        let mut visual = Visual::new(position, size);
+        visual.resolve_transform(&container.visual);
         let child = Self {
             id: nodes.next_id(),
             parent,
@@ -190,7 +192,7 @@ impl WidgetNode {
             children: ChildPlacement::new(widget.container_layout()),
             local: InternalWidgetState::default(),
             effective: container.effective,
-            visual: Visual::new(position, size, container.visual.scene_position),
+            visual,
             components: Vec::new(),
         };
         (child, placement)
@@ -198,26 +200,30 @@ impl WidgetNode {
 
     fn contains_pointer(&self, position: Vec2) -> bool {
         let visual = &self.visual;
-        let position = position - visual.scene_position;
-        self.effective.visible
-            && (visual.accepts_input || self.components.len() > 1)
-            && visual.path.as_ref().map_or_else(
-                || visual.bounds.contains(position),
-                |path| {
-                    hit_test::hit_test_path(
-                        &math::point(position.x, position.y),
-                        path.iter(),
-                        FillRule::NonZero,
-                        0.1,
-                    )
-                },
-            )
+        if !self.effective.visible || !(visual.accepts_input || self.components.len() > 1) {
+            return false;
+        }
+        let Some(position) = visual.local_point(position) else {
+            return false;
+        };
+        visual.path.as_ref().map_or_else(
+            || visual.bounds.contains(position),
+            |path| {
+                hit_test::hit_test_path(
+                    &math::point(position.x, position.y),
+                    path.iter(),
+                    FillRule::NonZero,
+                    0.1,
+                )
+            },
+        )
     }
 }
 
 struct PointerCapture {
     index: usize,
     component_count: usize,
+    last_position: Vec2,
     consumed_drag: bool,
 }
 
@@ -303,18 +309,18 @@ impl UiScene {
     ) -> Result<WidgetId<W>, SceneError> {
         let parent = self.index(parent.into())?;
         let (child, placement) = WidgetNode::child(&self.nodes, parent, &widget);
-        if !child.visual.scene_position.is_finite() {
-            return Err(SceneError::InvalidPosition);
-        }
+        child.visual.validate_placement()?;
 
         // Building can append descendants. Validate the entire new branch before
         // publishing it to the parent or running sync and hover callbacks.
         let first = child.id;
         let id = self.build_child(child, widget);
         let end = self.nodes.next_id();
-        if (first + 1..end).any(|index| !self.nodes[index].visual.scene_position.is_finite()) {
-            self.nodes.discard_from(first);
-            return Err(SceneError::InvalidPosition);
+        for index in first + 1..end {
+            if let Err(error) = self.nodes[index].visual.validate_placement() {
+                self.nodes.discard_from(first);
+                return Err(error);
+            }
         }
         self.link_child(id.node, placement);
         for index in (first..end).rev() {
@@ -521,12 +527,6 @@ impl UiScene {
 
     fn dispatch(&mut self, press: &PointerCapture, event: PointerEvent) -> bool {
         let node = self.node_id(press.index);
-        let origin = self.nodes[press.index].visual.scene_position;
-        let event = match event {
-            PointerEvent::Press(point) => PointerEvent::Press(point - origin),
-            PointerEvent::Drag(point) => PointerEvent::Drag(point - origin),
-            other => other,
-        };
         let (components, mut view) = view::borrow_node(
             self.nodes.borrow(),
             &mut self.pending_updates,
@@ -557,8 +557,13 @@ impl UiScene {
             && let Some(position) = position
             && let Some(mut press) = self.pressed.take()
         {
-            press.consumed_drag |= self.dispatch(&press, PointerEvent::Drag(position));
-            self.pressed = Some(press);
+            if let Some(local) = self.nodes[press.index].visual.local_point(position) {
+                press.last_position = position;
+                press.consumed_drag |= self.dispatch(&press, PointerEvent::Drag(local));
+                self.pressed = Some(press);
+            } else {
+                self.dispatch(&press, PointerEvent::Cancel);
+            }
             return true;
         }
         changed
@@ -570,12 +575,16 @@ impl UiScene {
         let (Some(index), Some(position)) = (self.hovered, self.pointer) else {
             return self.hit.is_some();
         };
+        let Some(local) = self.nodes[index].visual.local_point(position) else {
+            return false;
+        };
         let press = PointerCapture {
             index,
+            last_position: position,
             component_count: self.nodes[index].components.len(),
             consumed_drag: false,
         };
-        self.dispatch(&press, PointerEvent::Press(position));
+        self.dispatch(&press, PointerEvent::Press(local));
         self.pressed = Some(press);
         true
     }

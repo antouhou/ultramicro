@@ -35,7 +35,9 @@ Query `(&mut UiScene, &Controls)` with `Changed<UiScene>` in `Update`.
 - `scene.get(controls.zoom).error()?.set_value(0.)` resets zoom. `scene.read(controls.zoom).error()?.value()` reads it.
 
 Use `scene.set_position(id, position).error()?` to move a subtree relative to its parent
-without reflow. Children inherit `set_visible` and `set_enabled` changes.
+without reflow. `scene.set_transform(id, transform)` also transforms descendants and hit regions.
+Use `scene.transform(id)` for local edits and `scene.world_transform(id)` for scene coordinates.
+Children inherit `set_visible` and `set_enabled` changes.
 `scene.remove(id).error()?` invalidates the subtree's widget and behavior IDs.
 
 Standalone `UiScene::new` targets use manual `move_pointer`, `press`, `release` and `cancel_press`.

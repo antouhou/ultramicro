@@ -103,8 +103,7 @@ impl Caption {
 }
 
 impl VisualPart {
-    fn scene_transform(&self, origin: Vec2) -> TransformInstance {
-        let widget = TransformInstance::translation(origin.x, origin.y);
+    fn scene_transform(&self, widget: TransformInstance) -> TransformInstance {
         match &self.transform {
             Some(part) => TransformInstance::from_cols(part.rows_world()).then(&widget),
             None => widget,
@@ -116,9 +115,9 @@ impl VisualPart {
         drawn: &mut DrawnScene,
         renderer: &mut UiRenderer,
         root: usize,
-        origin: Vec2,
+        widget: TransformInstance,
     ) -> Result {
-        let transform = self.scene_transform(origin);
+        let transform = self.scene_transform(widget);
         match &mut self.drawing {
             Drawing::Shape {
                 shape,
@@ -191,12 +190,16 @@ impl Visual {
             }
         };
         self.clip_dirty = false;
+        let widget = match &self.world_transform {
+            Some(world) => TransformInstance::from_cols(world.rows_world()),
+            None => TransformInstance::translation(self.scene_position.x, self.scene_position.y),
+        };
         for part in &mut self.parts {
-            if self.position_dirty || part.node.is_none() || part.is_dirty {
-                part.apply(drawn, renderer, root, self.scene_position)?;
+            if self.transform_dirty || part.node.is_none() || part.is_dirty {
+                part.apply(drawn, renderer, root, widget)?;
             }
         }
-        self.position_dirty = false;
+        self.transform_dirty = false;
         self.is_queued = false;
         Ok(())
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ShapeId, TextId, Transform, Widget, WidgetBuilder, WidgetView};
+use crate::{Button, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder, WidgetView};
 
 struct Swatch {
     line: Color,
@@ -198,6 +198,109 @@ fn perspective_and_pivot_stay_local_when_a_widget_moves() -> Result {
         assert_eq!(point(16., 16.), [0, 0, 255, 255]);
         assert_eq!(point(16., 9.5), [0, 0, 255, 255]);
         assert_eq!(point(4., 16.), [0; 4]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    let panel = ui.add(ui.root(), Stack::new().at(16., 8.))?;
+    let badge = ui.add(
+        panel,
+        Badge {
+            transform: Transform::new().then_translate_x(6.),
+        },
+    )?;
+    ui.set_position(badge, Vec2::splat(4.))?;
+    let sibling = ui.add(ui.root(), Badge::default())?;
+    ui.set_position(sibling, Vec2::new(12., 64.))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(304, 112))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, badge);
+    let before = pixels(&mut drawn)?;
+    assert_eq!(before[24 * 304 + 40], [0, 0, 255, 255]);
+
+    let zoom = Transform::scale(1.5, 2.).with_position_relative_to_parent(4., 4.);
+    ui.set_transform(panel, zoom.clone())?;
+    let inherited = &ui.nodes[badge.node.index].visual;
+    assert!(inherited.local_transform.is_none());
+    assert!(inherited.world_transform.is_some());
+    assert!(
+        ui.nodes[sibling.node.index]
+            .visual
+            .world_transform
+            .is_none()
+    );
+    ui.set_transform(badge, Transform::scale(2., 1.))?;
+    assert_eq!(ui.pending_updates, [badge.node.index]);
+    assert!(!caption(&ui, badge).needs_shape);
+    drawn.apply(&mut ui, &mut renderer)?;
+    let after = pixels(&mut drawn)?;
+    // The transformed red rect spans (68, 36)..(116, 68), with text centered at (212, 60).
+    assert_eq!(after[24 * 304 + 40], [0; 4]);
+    assert_eq!(after[40 * 304 + 70], [0, 0, 255, 255]);
+    assert_eq!(after[66 * 304 + 114], [0, 0, 255, 255]);
+    assert_eq!(after[66 * 304 + 118], [0; 4]);
+    let (rows, _) = after.as_chunks::<304>();
+    assert!(
+        rows[46..74]
+            .iter()
+            .any(|row| row[190..234].iter().any(|pixel| pixel[0] > 128))
+    );
+    assert_eq!(&after[80 * 304..], &before[80 * 304..]);
+    ui.set_transform(panel, zoom)?;
+    assert!(ui.pending_updates.is_empty());
+
+    ui.set_visible(panel, false)?;
+    ui.set_transform(badge, Transform::new())?;
+    ui.set_transform(panel, Transform::new())?;
+    for index in [panel.node.index, badge.node.index] {
+        let visual = &ui.nodes[index].visual;
+        assert!(visual.local_transform.is_none());
+        assert!(visual.world_transform.is_none());
+    }
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert_eq!(pixels(&mut drawn)?[24 * 304 + 40], [0; 4]);
+    ui.set_visible(panel, true)?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert_eq!(pixels(&mut drawn)?, before);
+    assert_eq!(nodes(&ui, badge), original);
+    assert_eq!(renderer.next_shape_key, 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn tilted_button_hit_region_matches_the_rendered_shape() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    let panel = ui.add(ui.root(), Stack::new().at(80., 40.))?;
+    let button = ui.add(panel, Button::new("").at(16., 8.).size(80., 40.))?;
+    let tilt = Transform::new()
+        .with_origin(56., 28.)
+        .then_rotate_y_deg(55.)
+        .then_rotate_z_deg(30.)
+        .with_parent_container_perspective(400., 136., 68.);
+    ui.set_transform(panel, tilt.clone())?;
+    let expected = tilt
+        .with_position_relative_to_parent(80., 40.)
+        .compose_2(&Transform::new());
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(256, 160))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    let image = pixels(&mut drawn)?;
+    for (x, y, inside) in [
+        (56., 28., true),
+        (30., 18., true),
+        (106., 28., false),
+        (56., 0., false),
+    ] {
+        let (x, y) = expected.transform_local_point2d_to_world(x, y);
+        assert_eq!(image[y as usize * 256 + x as usize][3] > 128, inside);
+        ui.move_pointer(Some(Vec2::new(x, y)));
+        assert_eq!(ui.hovered(button)?, inside);
     }
     Ok(())
 }
