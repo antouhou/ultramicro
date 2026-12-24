@@ -26,8 +26,9 @@ use std::{
     ops::{Deref, DerefMut},
 };
 use storage::WidgetNodes;
+pub use transformator::Transform;
 use view::{ChildPlacement, ErasedWidget, MountedWidget, Visual};
-pub use view::{ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
+pub use view::{PartId, ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
 pub use widgets::{Button, Card, Label, Slider};
 pub use window::WindowUi;
 

@@ -1920,6 +1920,7 @@ version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
+ "bytemuck",
  "num-traits",
 ]
 
@@ -4120,6 +4121,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "transformator"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6204d1b658cbe52f1dc4a9e057580d86e9b1afce10430ec1b108767caf00842d"
+dependencies = [
+ "bytemuck",
+ "euclid",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4147,6 +4158,7 @@ dependencies = [
  "bevy",
  "grafo",
  "thiserror 2.0.21",
+ "transformator",
 ]
 
 [[package]]

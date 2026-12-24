@@ -1,0 +1,203 @@
+use super::*;
+use crate::{ShapeId, TextId, Transform, Widget, WidgetBuilder, WidgetView};
+
+struct Swatch {
+    line: Color,
+}
+
+impl Widget for Swatch {
+    type Parts = ShapeId;
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
+        builder.rect(Rect::new(4., 4., 36., 36.), Color::rgb(255, 0, 0));
+        builder.rounded_rect(Rect::new(24., 4., 56., 36.), 10., Color::rgb(0, 255, 0));
+        builder.circle(Vec2::new(56., 20.), 12., Color::rgb(0, 0, 255));
+        builder.line(Vec2::new(12., 20.), Vec2::new(76., 20.), 4., self.line)
+    }
+
+    fn sync(&self, line: &Self::Parts, view: &mut WidgetView<'_>) {
+        view.set_color(*line, self.line).unwrap();
+    }
+}
+
+fn renderer() -> Result<UiRenderer> {
+    Ok(UiRenderer {
+        context: tasks::block_on(SceneContext::try_new())?,
+        fonts: FontSystem::new(),
+        next_shape_key: 0,
+    })
+}
+
+fn pixels(drawn: &mut DrawnScene) -> Result<Vec<[u8; 4]>> {
+    let size = drawn.scene.size();
+    let mut pixels = vec![[0; 4]; (size.0 * size.1) as usize];
+    drawn
+        .scene
+        .render(PixmapMut::bgra8(pixels.as_flattened_mut(), size)?)?;
+    Ok(pixels)
+}
+
+struct EmptyShapes;
+
+impl Widget for EmptyShapes {
+    type Parts = ();
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) {
+        let color = Color::rgb(255, 255, 255);
+        let center = Vec2::splat(16.);
+        builder.rect(Rect::default(), color);
+        builder.rounded_rect(builder.bounds(), f32::NAN, color);
+        builder.circle(center, 0., color);
+        builder.line(center, center, 4., color);
+        builder.line(Vec2::ZERO, center, -1., color);
+        builder.line(Vec2::NAN, center, 2., color);
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn empty_shapes_draw_no_pixels() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    ui.add(ui.root(), EmptyShapes)?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::splat(32))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert!(pixels(&mut drawn)?.iter().all(|pixel| *pixel == [0; 4]));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn shapes_overlap_in_draw_order_and_the_line_can_be_recolored() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    let swatch = ui.add(
+        ui.root(),
+        Swatch {
+            line: Color::rgb(255, 255, 255),
+        },
+    )?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(80, 40))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, swatch);
+    let before = pixels(&mut drawn)?;
+    // BGRA samples away from antialiased edges.
+    assert_eq!(before[2 * 80 + 2], [0; 4]);
+    assert_eq!(before[5 * 80 + 25], [0, 0, 255, 255]);
+    assert_eq!(before[12 * 80 + 30], [0, 255, 0, 255]);
+    assert_eq!(before[13 * 80 + 52], [255, 0, 0, 255]);
+    assert_eq!(before[20 * 80 + 56], [255; 4]);
+    assert_eq!(before[17 * 80 + 70], [0; 4]);
+    assert_eq!(before[19 * 80 + 70], [255; 4]);
+    assert_eq!(before[20 * 80 + 78], [0; 4]);
+
+    ui.get(swatch)?.line = Color::rgb(255, 0, 0);
+    drawn.apply(&mut ui, &mut renderer)?;
+    let after = pixels(&mut drawn)?;
+    assert_eq!(after[20 * 80 + 56], [0, 0, 255, 255]);
+    assert_eq!(after[13 * 80 + 52], before[13 * 80 + 52]);
+    assert_eq!(nodes(&ui, swatch), original);
+    assert_eq!(renderer.next_shape_key, 4);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Badge {
+    transform: Transform,
+}
+
+impl Widget for Badge {
+    type Parts = (ShapeId, TextId);
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
+        let badge = builder.rect(Rect::new(8., 8., 24., 24.), Color::rgb(255, 0, 0));
+        let caption = builder.text(Rect::new(32., 8., 80., 32.), "HI");
+        (badge, caption)
+    }
+
+    fn sync(&self, (badge, caption): &Self::Parts, view: &mut WidgetView<'_>) {
+        view.set_transform(*badge, self.transform.clone()).unwrap();
+        view.set_transform(*caption, self.transform.clone())
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn scaling_parts_preserves_text_layout_and_cached_nodes() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    let badge = ui.add(ui.root(), Badge::default())?;
+    ui.set_position(badge, Vec2::new(16., 12.))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 64))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, badge);
+    let before = pixels(&mut drawn)?;
+    assert_eq!(before[22 * 160 + 26], [0, 0, 255, 255]);
+
+    let transform = Transform::new()
+        .with_origin(8., 8.)
+        .then_scale(2., 0.5)
+        .with_position_relative_to_parent(4., 8.);
+    ui.get(badge)?.transform = transform.clone();
+    assert!(!caption(&ui, badge).needs_shape);
+    drawn.apply(&mut ui, &mut renderer)?;
+    let after = pixels(&mut drawn)?;
+    // Quadrilateral at (28, 28)..(60, 36), glyphs centered near (124, 34).
+    assert_eq!(after[22 * 160 + 26], [0; 4]);
+    assert_eq!(after[30 * 160 + 56], [0, 0, 255, 255]);
+    assert_eq!(after[38 * 160 + 36], [0; 4]);
+    let mut ink = after
+        .iter()
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] > 64)
+        .map(|(index, _)| (index % 160, index / 160))
+        .peekable();
+    assert!(ink.peek().is_some());
+    assert!(ink.all(|(x, y)| (99..149).contains(&x) && (27..41).contains(&y)));
+
+    ui.get(badge)?.transform = transform;
+    assert!(ui.pending_updates.is_empty());
+    ui.get(badge)?.transform = Transform::scale(0., 1.);
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert!(pixels(&mut drawn)?.iter().all(|pixel| *pixel == [0; 4]));
+    ui.get(badge)?.transform = Transform::new();
+    drawn.apply(&mut ui, &mut renderer)?;
+    assert_eq!(pixels(&mut drawn)?, before);
+    assert_eq!(nodes(&ui, badge), original);
+    assert_eq!(renderer.next_shape_key, 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn perspective_and_pivot_stay_local_when_a_widget_moves() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    let transform = Transform::new()
+        .with_origin(16., 16.)
+        .with_parent_container_perspective(300., 16., 16.)
+        .then_rotate_y_deg(55.)
+        .then_rotate_z_deg(20.);
+    let badge = ui.add(
+        ui.root(),
+        Badge {
+            transform: transform.clone(),
+        },
+    )?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(192, 128))?;
+    let projected = transform.compose_2(&Transform::new());
+    for offset in [Vec2::ZERO, Vec2::new(80., 24.)] {
+        ui.set_position(badge, offset)?;
+        drawn.apply(&mut ui, &mut renderer)?;
+        let image = pixels(&mut drawn)?;
+        let point = |x, y| {
+            let (x, y) = projected.transform_local_point2d_to_world(x, y);
+            image[(y + offset.y) as usize * 192 + (x + offset.x) as usize]
+        };
+        assert_eq!(point(16., 16.), [0, 0, 255, 255]);
+        assert_eq!(point(16., 9.5), [0, 0, 255, 255]);
+        assert_eq!(point(4., 16.), [0; 4]);
+    }
+    Ok(())
+}

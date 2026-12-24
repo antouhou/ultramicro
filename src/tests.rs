@@ -1,6 +1,5 @@
 use super::*;
 use crate::view::Drawing;
-use grafo::lyon::algorithms::aabb;
 
 impl UiScene {
     pub(crate) fn add_button(&mut self, bounds: Rect, label: &str) -> WidgetId<Button> {
@@ -298,6 +297,43 @@ fn hover_follows_branch_order_even_when_a_child_is_added_late() {
 }
 
 #[test]
+fn text_offsets_preserve_the_pivot_and_failed_transforms_leave_it_intact() -> Result<(), SceneError>
+{
+    let mut scene = UiScene::new(Handle::default());
+    let label = scene.add(scene.root(), Label::new("Zoom"))?;
+    let text = *scene.parts(label)?;
+    let point = |scene: &UiScene| {
+        let part = &scene.nodes[label.node.index].visual.parts[0];
+        let transform = part.transform.as_deref().unwrap();
+        transform.transform_local_point2d_to_world(6., 9.)
+    };
+    let mut transform = Transform::new().with_origin(5., 7.).then_scale(2., 0.);
+    transform.world_transform.m41 = 100.;
+    scene.get(label)?.view.set_transform(text, transform)?;
+    assert_eq!(point(&scene), (7., 7.));
+
+    scene.get(label)?.view.set_offset(text, Vec2::new(8., 3.))?;
+    let invalid = Transform::scale(f32::NAN, 1.);
+    assert_eq!(
+        scene.get(label)?.view.set_transform(text, invalid),
+        Err(SceneError::InvalidTransform)
+    );
+    assert_eq!(
+        scene.get(label)?.view.set_offset(text, Vec2::NAN),
+        Err(SceneError::InvalidTransform)
+    );
+    assert_eq!(point(&scene), (15., 10.));
+
+    scene
+        .get(label)?
+        .view
+        .set_transform(text, Transform::new())?;
+    scene.get(label)?.view.set_offset(text, Vec2::X)?;
+    assert_eq!(point(&scene), (7., 9.));
+    Ok(())
+}
+
+#[test]
 fn custom_button_path_follows_the_parent_and_button_offsets() -> Result<(), SceneError> {
     let mut scene = UiScene::new(Handle::default());
     let card = scene
@@ -314,10 +350,10 @@ fn custom_button_path_follows_the_parent_and_button_offsets() -> Result<(), Scen
         )
         .unwrap();
     let visual = &scene.nodes[button.node.index].visual;
-    let Drawing::Shape { path, .. } = &visual.parts[0].drawing else {
+    let Drawing::Shape { shape, .. } = &visual.parts[0].drawing else {
         panic!("expected the button background");
     };
-    let bounds = aabb::bounding_box(path.iter());
+    let bounds = shape.local_bounds();
     assert_eq!(bounds.min, math::point(0., 0.));
     assert_eq!(bounds.max, math::point(80., 32.));
     scene.move_pointer(Some(Vec2::new(180., 108.)));

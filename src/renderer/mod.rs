@@ -4,7 +4,7 @@ use crate::{
     window,
 };
 use bevy::{
-    ecs::system::SystemState,
+    ecs::{error::ResultSeverityExt, system::SystemState},
     platform::collections::HashSet,
     prelude::*,
     render::{
@@ -80,28 +80,37 @@ impl Caption {
             Some(Align::Center),
         );
         buffer.shape_until_scroll(fonts, false);
+        self.needs_shape = false;
     }
 
     fn draw_args<'a>(
         &'a self,
         fonts: &'a mut FontSystem,
-        origin: Vec2,
+        transform: TransformInstance,
     ) -> (RetainedText<'a>, ShapeDrawOptions) {
         let bounds = self.bounds;
         let buffer = &self.buffer;
         let height: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
         let top = bounds.min.y.midpoint(bounds.max.y) - height * 0.5;
-        let offset = TransformInstance::translation(origin.x + bounds.min.x, origin.y + top);
+        let placement = TransformInstance::translation(bounds.min.x, top);
         (
             RetainedText(CosmicText::new(buffer, fonts, None)),
             ShapeDrawOptions::new()
                 .color(Color::rgb(255, 255, 255))
-                .transform(offset),
+                .transform(placement.then(&transform)),
         )
     }
 }
 
 impl VisualPart {
+    fn scene_transform(&self, origin: Vec2) -> TransformInstance {
+        let widget = TransformInstance::translation(origin.x, origin.y);
+        match &self.transform {
+            Some(part) => TransformInstance::from_cols(part.rows_world()).then(&widget),
+            None => widget,
+        }
+    }
+
     fn apply(
         &mut self,
         drawn: &mut DrawnScene,
@@ -109,25 +118,26 @@ impl VisualPart {
         root: usize,
         origin: Vec2,
     ) -> Result {
+        let transform = self.scene_transform(origin);
         match &mut self.drawing {
             Drawing::Shape {
-                path,
+                shape,
+                draw_mode,
                 color,
-                offset,
                 key,
             } => {
                 let key = match *key {
                     Some(key) => key,
                     None => {
-                        let loaded = drawn.load_shape(renderer, Shape::path(path.clone()))?;
+                        let loaded = drawn.load_shape(renderer, shape)?;
                         *key = Some(loaded);
                         loaded
                     }
                 };
-                let offset = origin + *offset;
                 let options = ShapeDrawOptions::new()
+                    .draw_mode(*draw_mode)
                     .color(*color)
-                    .transform(TransformInstance::translation(offset.x, offset.y));
+                    .transform(transform);
                 if let Some(node) = self.node {
                     drawn.scene.replace_with_cached_shape(node, key, options)?;
                 } else {
@@ -135,10 +145,10 @@ impl VisualPart {
                 }
             }
             Drawing::Text(caption) => {
-                if self.node.is_none() || self.is_dirty {
+                if caption.needs_shape {
                     caption.shape(&mut renderer.fonts);
                 }
-                let (source, options) = caption.draw_args(&mut renderer.fonts, origin);
+                let (source, options) = caption.draw_args(&mut renderer.fonts, transform);
                 if let Some(node) = self.node {
                     drawn.scene.replace_with_text(node, source, options)?;
                 } else {
@@ -203,7 +213,7 @@ impl DrawnScene {
         })
     }
 
-    fn load_shape(&mut self, renderer: &mut UiRenderer, shape: Shape) -> Result<u64> {
+    fn load_shape(&mut self, renderer: &mut UiRenderer, shape: &Shape) -> Result<u64> {
         let key = renderer.next_shape_key;
         self.scene.load_shape(shape, key, None)?;
         renderer.next_shape_key += 1;
@@ -324,7 +334,7 @@ fn extract_scenes(
     let (images, mut changed) = state.get_mut(&mut main)?;
     for (entity, mut ui) in &mut changed {
         let (output, needs_render) =
-            update_output(ui.bypass_change_detection(), &images, &mut renderer)?;
+            update_output(ui.bypass_change_detection(), &images, &mut renderer).error()?;
         if let Ok(mut existing) = scenes.get_mut(entity)
             && Arc::ptr_eq(&existing.0, &output.0)
         {
@@ -343,13 +353,13 @@ fn render_scenes(images: Res<RenderAssets<GpuImage>>, scenes: Query<Ref<SceneOut
         if !output.is_changed() && !images.is_changed() {
             continue;
         }
-        let mut drawn = output.lock()?;
+        let mut drawn = output.lock().error()?;
         let Some(image) = images.get(&drawn.target) else {
             continue;
         };
         let view = &image.texture_view;
         if drawn.last_view != Some(view.id()) {
-            super::render(&mut drawn.scene, view)?;
+            super::render(&mut drawn.scene, view).error()?;
             drawn.last_view = Some(view.id());
         }
     }

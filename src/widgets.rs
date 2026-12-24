@@ -38,9 +38,9 @@ impl Widget for Card {
     }
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) {
-        let path = super::rounded_rect(builder.bounds(), 12.);
-        builder.set_hit_path(path.clone());
-        builder.shape(path, Color::rgb(42, 36, 61));
+        let bounds = builder.bounds();
+        builder.set_hit_path(super::rounded_rect(bounds, 12.));
+        builder.rounded_rect(bounds, 12., Color::rgb(42, 36, 61));
     }
 }
 
@@ -139,14 +139,17 @@ impl Widget for Button {
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         let bounds = builder.bounds();
-        let path = match &self.path {
-            Some(path) => path.clone(),
-            None => super::rounded_rect(bounds, 12.),
-        };
         builder.enable_input();
-        builder.set_hit_path(path.clone());
+        let color = Color::rgb(86, 42, 151);
+        let background = if let Some(path) = &self.path {
+            builder.set_hit_path(path.clone());
+            builder.shape(path.clone(), color)
+        } else {
+            builder.set_hit_path(super::rounded_rect(bounds, 12.));
+            builder.rounded_rect(bounds, 12., color)
+        };
         ButtonParts {
-            background: builder.shape(path, Color::rgb(86, 42, 151)),
+            background,
             caption: self.caption.build(builder),
         }
     }
@@ -207,14 +210,9 @@ impl Widget for Slider {
         let bounds = builder.bounds();
         builder.enable_input();
         builder.set_hit_path(super::rounded_rect(bounds, 10.));
-        let track = builder.shape(
-            super::rounded_rect(Self::track_bounds(bounds), 2.5),
-            Color::rgb(180, 144, 239),
-        );
-        let thumb = builder.shape(
-            super::rounded_rect(Rect::new(-9., -9., 9., 9.), 9.),
-            Color::rgb(255, 255, 255),
-        );
+        let track =
+            builder.rounded_rect(Self::track_bounds(bounds), 2.5, Color::rgb(180, 144, 239));
+        let thumb = builder.circle(Vec2::ZERO, 9., Color::rgb(255, 255, 255));
         SliderParts { track, thumb }
     }
 

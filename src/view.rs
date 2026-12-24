@@ -1,12 +1,15 @@
 use crate::{
-    ContainerLayout, NodeId, PointerEvent, SceneError, UiId, UiMut, UiScene, Widget, WidgetId,
-    WidgetNode, storage::NodeSlice,
+    ContainerLayout, NodeId, PointerEvent, SceneError, Transform, UiId, UiMut, UiScene, Widget,
+    WidgetId, WidgetNode, storage::NodeSlice,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
-    Color,
+    BorderRadii, Color, DrawMode, Shape, StrokeGeometryOptions,
     cosmic_text::{Buffer, Metrics},
-    lyon::path::Path,
+    lyon::{
+        math,
+        path::{Path, Winding},
+    },
 };
 use std::any::Any;
 
@@ -91,13 +94,14 @@ pub(crate) struct Caption {
     pub text: String,
     pub bounds: Rect,
     pub buffer: Buffer,
+    pub(super) needs_shape: bool,
 }
 
 pub(crate) enum Drawing {
     Shape {
-        path: Path,
+        shape: Shape,
+        draw_mode: DrawMode,
         color: Color,
-        offset: Vec2,
         key: Option<u64>,
     },
     Text(Box<Caption>),
@@ -105,6 +109,7 @@ pub(crate) enum Drawing {
 
 pub(crate) struct VisualPart {
     pub drawing: Drawing,
+    pub(super) transform: Option<Box<Transform>>,
     pub node: Option<usize>,
     pub is_dirty: bool,
 }
@@ -146,18 +151,34 @@ impl Visual {
     }
 }
 
+/// A shape or text part belonging to a single widget.
 #[derive(Clone, Copy)]
-pub struct ShapeId {
-    owner: NodeId,
-    slot: usize,
-}
-#[derive(Clone, Copy)]
-pub struct TextId {
+pub struct PartId {
     owner: NodeId,
     slot: usize,
 }
 
+#[derive(Clone, Copy)]
+pub struct ShapeId(PartId);
+
+#[derive(Clone, Copy)]
+pub struct TextId(PartId);
+
+impl From<ShapeId> for PartId {
+    fn from(id: ShapeId) -> Self {
+        id.0
+    }
+}
+
+impl From<TextId> for PartId {
+    fn from(id: TextId) -> Self {
+        id.0
+    }
+}
+
 /// Construction is synchronous. Draw paths and text in widget-local coordinates.
+/// Empty bounds, nonpositive circle radii or line widths, and nonfinite
+/// geometry in the drawing helpers produce empty shapes.
 /// Child layouts use the top left of this widget as their origin.
 pub struct WidgetBuilder<'a> {
     pub(crate) scene: &'a mut UiScene,
@@ -186,40 +207,84 @@ impl WidgetBuilder<'_> {
         self.scene.nodes[self.node.index].visual.accepts_input = true;
     }
 
-    fn push(&mut self, drawing: Drawing) -> usize {
+    fn push(&mut self, drawing: Drawing) -> PartId {
         let parts = &mut self.scene.nodes[self.node.index].visual.parts;
         let slot = parts.len();
         parts.push(VisualPart {
             drawing,
+            transform: None,
             node: None,
             is_dirty: false,
         });
-        slot
+        PartId {
+            owner: self.node,
+            slot,
+        }
+    }
+
+    fn push_shape(&mut self, shape: Shape, draw_mode: DrawMode, color: Color) -> ShapeId {
+        ShapeId(self.push(Drawing::Shape {
+            shape,
+            draw_mode,
+            color,
+            key: None,
+        }))
     }
 
     pub fn shape(&mut self, path: Path, color: Color) -> ShapeId {
-        ShapeId {
-            owner: self.node,
-            slot: self.push(Drawing::Shape {
-                path,
-                color,
-                offset: Vec2::ZERO,
-                key: None,
-            }),
+        self.push_shape(Shape::path(path), DrawMode::Fill, color)
+    }
+
+    pub fn rect(&mut self, bounds: Rect, color: Color) -> ShapeId {
+        self.rounded_rect(bounds, 0., color)
+    }
+
+    /// Grafo fits the corner radius to the rectangle.
+    pub fn rounded_rect(&mut self, bounds: Rect, radius: f32, color: Color) -> ShapeId {
+        if bounds.is_empty() || !bounds.size().is_finite() || !radius.is_finite() {
+            return self.shape(Path::new(), color);
         }
+        let corners = [bounds.min.into(), bounds.max.into()];
+        let shape = if radius <= 0. {
+            Shape::rect(corners)
+        } else {
+            Shape::rounded_rect(corners, BorderRadii::new(radius))
+        };
+        self.push_shape(shape, DrawMode::Fill, color)
+    }
+
+    pub fn circle(&mut self, center: Vec2, radius: f32, color: Color) -> ShapeId {
+        if radius <= 0. || !(center.abs() + radius).is_finite() {
+            return self.shape(Path::new(), color);
+        }
+        let mut path = Path::builder();
+        path.add_circle(math::point(center.x, center.y), radius, Winding::Positive);
+        self.shape(path.build(), color)
+    }
+
+    /// Stroke a segment with flat ends, centered on the given points.
+    pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) -> ShapeId {
+        if from == to || !from.is_finite() || !to.is_finite() || width <= 0. || !width.is_finite() {
+            return self.shape(Path::new(), color);
+        }
+        let shape = Shape::builder()
+            .begin(from.into())
+            .line_to(to.into())
+            .end()
+            .build()
+            .with_stroke(StrokeGeometryOptions::new(width));
+        self.push_shape(shape, DrawMode::Stroke, color)
     }
 
     pub fn text(&mut self, bounds: Rect, text: impl Into<String>) -> TextId {
         let mut buffer = Buffer::new_empty(Metrics::new(16., 22.));
         buffer.set_size(Some(bounds.width()), Some(bounds.height()));
-        TextId {
-            owner: self.node,
-            slot: self.push(Drawing::Text(Box::new(Caption {
-                text: text.into(),
-                bounds,
-                buffer,
-            }))),
-        }
+        TextId(self.push(Drawing::Text(Box::new(Caption {
+            text: text.into(),
+            bounds,
+            buffer,
+            needs_shape: true,
+        }))))
     }
 }
 
@@ -283,18 +348,19 @@ impl WidgetView<'_> {
             .queue_update(self.node.index, self.pending_updates);
     }
 
-    pub fn set_text(&mut self, id: TextId, text: &str) -> Result<(), SceneError> {
+    pub fn set_text(&mut self, TextId(id): TextId, text: &str) -> Result<(), SceneError> {
         self.check_owner(id.owner)?;
         if let Drawing::Text(label) = &mut self.visual.parts[id.slot].drawing
             && label.text != text
         {
             text.clone_into(&mut label.text);
+            label.needs_shape = true;
             self.mark_dirty(id.slot);
         }
         Ok(())
     }
 
-    pub fn set_color(&mut self, id: ShapeId, value: Color) -> Result<(), SceneError> {
+    pub fn set_color(&mut self, ShapeId(id): ShapeId, value: Color) -> Result<(), SceneError> {
         self.check_owner(id.owner)?;
         if let Drawing::Shape { color, .. } = &mut self.visual.parts[id.slot].drawing
             && *color != value
@@ -305,15 +371,60 @@ impl WidgetView<'_> {
         Ok(())
     }
 
-    pub fn set_offset(&mut self, id: ShapeId, value: Vec2) -> Result<(), SceneError> {
-        self.check_owner(id.owner)?;
-        if let Drawing::Shape { offset, .. } = &mut self.visual.parts[id.slot].drawing
-            && *offset != value
-        {
-            *offset = value;
-            self.mark_dirty(id.slot);
+    fn update_transform(
+        &mut self,
+        slot: usize,
+        mut transform: Transform,
+    ) -> Result<(), SceneError> {
+        // Compose in widget space. The widget can move independently of this part.
+        let identity = Transform::new();
+        transform.compose(&identity);
+        let part = &mut self.visual.parts[slot];
+        if part.transform.as_deref().unwrap_or(&identity) == &transform {
+            return Ok(());
         }
+        if !transform
+            .rows_world()
+            .into_iter()
+            .flatten()
+            .all(f32::is_finite)
+        {
+            return Err(SceneError::InvalidTransform);
+        }
+        match &mut part.transform {
+            Some(value) => **value = transform,
+            None => part.transform = Some(Box::new(transform)),
+        }
+        self.mark_dirty(slot);
         Ok(())
+    }
+
+    /// Replace a drawing's transform. The pivot is in widget-local coordinates.
+    /// Projection at and behind the camera plane follows Grafo.
+    /// Pass `Transform::new()` to reset. Layout and hit testing stay unchanged.
+    pub fn set_transform(
+        &mut self,
+        id: impl Into<PartId>,
+        transform: Transform,
+    ) -> Result<(), SceneError> {
+        let id = id.into();
+        self.check_owner(id.owner)?;
+        self.update_transform(id.slot, transform)
+    }
+
+    /// Replace only the part's position relative to the widget.
+    pub fn set_offset(&mut self, id: impl Into<PartId>, value: Vec2) -> Result<(), SceneError> {
+        let id = id.into();
+        self.check_owner(id.owner)?;
+        let current = self.visual.parts[id.slot].transform.as_deref();
+        if current.map_or((0., 0.), |transform| transform.position_relative_to_parent)
+            == value.into()
+        {
+            return Ok(());
+        }
+        let mut transform = current.cloned().unwrap_or_default();
+        transform.set_position_relative_to_parent(value.x, value.y);
+        self.update_transform(id.slot, transform)
     }
 }
 

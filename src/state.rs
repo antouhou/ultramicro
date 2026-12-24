@@ -17,6 +17,8 @@ pub enum SceneError {
     InvalidComponent,
     #[error("widget position must be finite")]
     InvalidPosition,
+    #[error("part transform must be finite")]
+    InvalidTransform,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -49,10 +49,13 @@ Implement [`Widget`](src/lib.rs) on your type. No registration required.
 2. `build` runs once and returns the IDs `sync` needs as `Self::Parts`. Use `()` for static parts.
    Paths, text bounds and pointer events use widget-local coordinates.
    - `builder.add(child)` returns a `WidgetId<W>` for a child widget. Use `view.get(id)` to call its methods.
-   - `builder.shape(path, color)` returns a `ShapeId` for a filled Lyon path. A slider saves its thumb's ID so `view.set_offset(id, position)` can move it as the value changes.
+   - `rect`, `rounded_rect`, `circle`, `line` and `shape` (a filled Lyon path) return a `ShapeId` for `view.set_color`.
    - `builder.text(bounds, text)` returns a `TextId` for text drawn inside a rectangle. Use `view.set_text(id, text)` to change the caption in place.
 3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes.
 4. In `sync`, check `view.enabled()` for styling and handle errors from part and child access.
+   `view.set_transform(id, transform)` applies an `ultramicro::Transform` to a shape or text.
+   Pivots are widget-local. `view.set_offset(id, position)` changes only the part's position.
+   Neither affects layout or hit testing.
 
 See the [custom health bar](tests/custom_widget.rs) and [built-ins](src/widgets.rs).
 
