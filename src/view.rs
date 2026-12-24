@@ -1,6 +1,6 @@
 use crate::{
-    ContainerLayout, NodeId, PointerEvent, SceneError, Transform, UiId, UiMut, UiScene, Widget,
-    WidgetId, WidgetNode, position, storage::NodeSlice,
+    Anchor, ContainerLayout, NodeId, Padding, Placed, PointerEvent, SceneError, Transform, UiId,
+    UiMut, UiScene, Widget, WidgetId, WidgetNode, position, storage::NodeSlice,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
@@ -14,9 +14,18 @@ use grafo::{
 use std::any::Any;
 
 #[derive(Clone, Copy, Default)]
+enum Location {
+    #[default]
+    Flow,
+    At(Vec2),
+    Anchored(Anchor, Vec2),
+}
+
+#[derive(Clone, Copy, Default)]
 pub struct WidgetLayout {
-    offset: Option<Vec2>,
+    location: Location,
     size: Option<Vec2>,
+    pub(super) padding: Padding,
 }
 
 impl WidgetLayout {
@@ -26,67 +35,115 @@ impl WidgetLayout {
     }
 
     pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.offset = Some(Vec2::new(x, y));
+        self.location = Location::At(Vec2::new(x, y));
         self
     }
 
-    fn resolve(self, offset: Vec2, width: f32) -> (Vec2, Vec2) {
-        (
-            self.offset.unwrap_or(offset),
-            self.size.unwrap_or(Vec2::new(width, 32.)),
-        )
+    pub fn anchor(mut self, anchor: Anchor, x: f32, y: f32) -> Self {
+        self.location = Location::Anchored(anchor, Vec2::new(x, y));
+        self
+    }
+
+    pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    pub(super) fn anchor_offset(self) -> Option<(Anchor, Vec2)> {
+        match self.location {
+            Location::Anchored(anchor, offset) => Some((anchor, offset)),
+            _ => None,
+        }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ChildPlacement {
     container_layout: ContainerLayout,
+    padding: Padding,
     next: f32,
     grid_column: usize,
     row_bottom: f32,
 }
 
 impl ChildPlacement {
-    pub(super) fn new(container_layout: ContainerLayout) -> Self {
+    pub(super) fn new(container_layout: ContainerLayout, padding: Padding) -> Self {
+        let next = match container_layout {
+            ContainerLayout::Row { .. } => padding.left,
+            _ => padding.top,
+        };
         Self {
             container_layout,
-            ..Self::default()
+            padding,
+            next,
+            row_bottom: padding.top,
+            grid_column: 0,
         }
     }
 
-    pub(super) fn place(&mut self, parent: Rect, layout: WidgetLayout) -> (Vec2, Vec2) {
-        let width = if parent.width() > 0. {
-            parent.width()
-        } else {
-            160.
+    pub(super) fn place(
+        &mut self,
+        parent: Vec2,
+        is_root: bool,
+        layout: WidgetLayout,
+    ) -> (Vec2, Vec2) {
+        let origin = Vec2::new(self.padding.left, self.padding.top);
+        let end = Vec2::new(self.padding.right, self.padding.bottom);
+        let content = (parent - origin - end).max(Vec2::ZERO);
+        let width = match self.container_layout {
+            ContainerLayout::Grid {
+                columns, spacing, ..
+            } => {
+                let gaps = (columns.get() - 1) as f32 * spacing.x;
+                (content.x - gaps).max(0.) / columns.get() as f32
+            }
+            ContainerLayout::Row { .. } => 160.,
+            // Keep the default width for unsized groups, but honor space taken by padding.
+            _ if is_root || (parent.x == 0. && origin.x == 0. && end.x == 0.) => 160.,
+            _ => content.x,
+        };
+        let size = layout.size.unwrap_or(Vec2::new(width, 32.));
+        let remaining = content - size;
+        let position = match layout.location {
+            Location::Anchored(anchor, offset) => {
+                return (origin + anchor.offset(remaining) + offset, size);
+            }
+            Location::At(position) => position,
+            Location::Flow => match self.container_layout {
+                ContainerLayout::Column { align, .. } => {
+                    Vec2::new(origin.x + align.offset(remaining.x), self.next)
+                }
+                ContainerLayout::Row { align, .. } => {
+                    Vec2::new(self.next, origin.y + align.offset(remaining.y))
+                }
+                ContainerLayout::Stack { align } => origin + align.offset(remaining),
+                ContainerLayout::Grid { spacing, align, .. } => {
+                    let cell = self.grid_column as f32 * (width + spacing.x);
+                    Vec2::new(origin.x + cell + align.offset(width - size.x), self.next)
+                }
+            },
         };
         match self.container_layout {
-            ContainerLayout::Column { spacing } => {
-                let (offset, size) = layout.resolve(Vec2::new(0., self.next), width);
-                self.next = self.next.max(offset.y + size.y + spacing);
-                (offset, size)
+            ContainerLayout::Column { spacing, .. } => {
+                self.next = self.next.max(position.y + size.y + spacing);
             }
-            ContainerLayout::Row { spacing } => {
-                let (offset, size) = layout.resolve(Vec2::new(self.next, 0.), 160.);
-                self.next = self.next.max(offset.x + size.x + spacing);
-                (offset, size)
+            ContainerLayout::Row { spacing, .. } => {
+                self.next = self.next.max(position.x + size.x + spacing);
             }
-            ContainerLayout::Stack => layout.resolve(Vec2::ZERO, width),
-            ContainerLayout::Grid { columns, spacing } => {
-                let gaps = (columns.get() - 1) as f32 * spacing.x;
-                let cell_width = (parent.width() - gaps).max(0.) / columns.get() as f32;
-                let x = self.grid_column as f32 * (cell_width + spacing.x);
-                let (offset, size) = layout.resolve(Vec2::new(x, self.next), cell_width);
-                self.row_bottom = self.row_bottom.max(offset.y + size.y);
+            ContainerLayout::Stack { .. } => {}
+            ContainerLayout::Grid {
+                columns, spacing, ..
+            } => {
+                self.row_bottom = self.row_bottom.max(position.y + size.y);
                 self.grid_column += 1;
                 if self.grid_column == columns.get() {
                     self.grid_column = 0;
                     self.next = self.row_bottom + spacing.y;
                     self.row_bottom = self.next;
                 }
-                (offset, size)
             }
         }
+        (position, size)
     }
 }
 
@@ -194,9 +251,10 @@ impl WidgetBuilder<'_> {
         self.scene.nodes[self.node.index].visual.bounds
     }
 
-    pub fn add<W: Widget>(&mut self, child: W) -> WidgetId<W> {
+    pub fn add<W: Widget>(&mut self, child: impl Into<Placed<W>>) -> WidgetId<W> {
+        let child = child.into();
         let (node, placement) = WidgetNode::child(&self.scene.nodes, self.node.index, &child);
-        let id = self.scene.build_child(node, child);
+        let id = self.scene.build_child(node, child.widget);
         self.scene.link_child(id.node, placement);
         id
     }

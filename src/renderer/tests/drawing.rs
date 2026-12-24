@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Button, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder, WidgetView};
+use crate::{Anchor, Button, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder, WidgetView};
 
 struct Swatch {
     line: Color,
@@ -269,6 +269,39 @@ fn nested_transforms_move_cached_parts_and_text_without_rebuilding() -> Result {
     assert_eq!(pixels(&mut drawn)?, before);
     assert_eq!(nodes(&ui, badge), original);
     assert_eq!(renderer.next_shape_key, 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn resizing_moves_the_cached_button_and_its_hit_region_together() -> Result {
+    let mut renderer = renderer()?;
+    let mut ui = UiScene::new(Handle::default());
+    ui.set_viewport_size(Vec2::new(160., 64.))?;
+    let panel = ui.add(
+        ui.root(),
+        Stack::new()
+            .padding(8.)
+            .size(80., 48.)
+            .anchor(Anchor::TopRight, -8., 8.),
+    )?;
+    let button = ui.add(panel, Button::new("").size(64., 32.))?;
+    ui.set_transform(panel, Transform::scale(0.5, 1.))?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(160, 64))?;
+    drawn.apply(&mut ui, &mut renderer)?;
+    let original = nodes(&ui, button);
+    assert_eq!(pixels(&mut drawn)?[32 * 160 + 92][3], 255);
+
+    ui.set_viewport_size(Vec2::new(256., 64.))?;
+    drawn.scene.resize((256, 64));
+    drawn.apply(&mut ui, &mut renderer)?;
+    let image = pixels(&mut drawn)?;
+    assert_eq!(nodes(&ui, button), original);
+    for (x, inside) in [(92, false), (188, true), (220, false)] {
+        assert_eq!(image[32 * 256 + x][3] > 128, inside);
+        ui.move_pointer(Some(Vec2::new(x as f32, 32.)));
+        assert_eq!(ui.hovered(button)?, inside);
+    }
     Ok(())
 }
 

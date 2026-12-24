@@ -86,7 +86,7 @@ fn rotating_a_custom_path_under_the_pointer_preserves_paint_order() -> Result<()
     path.close();
     let front = scene.add(
         panel,
-        Button::new("Play").size(40., 40.).with_path(path.build()),
+        Button::new("Play").with_path(path.build()).size(40., 40.),
     )?;
     scene.move_pointer(Some(Vec2::new(112., 28.)));
     assert!(scene.hovered(back)?);

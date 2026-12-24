@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Card, Label, Slider, WidgetId};
+use crate::{Card, Label, Slider, Widget, WidgetId};
 use bevy::tasks;
 use grafo::PixmapMut;
 

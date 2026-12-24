@@ -191,7 +191,7 @@ fn hit_testing_follows_grafo_nonzero_fill_for_nested_contours() {
             &Box2D::new(math::point(25., 25.), math::point(75., 75.)),
             winding,
         );
-        let visual = Button::new("").size(100., 100.).with_path(path.build());
+        let visual = Button::new("").with_path(path.build()).size(100., 100.);
         let mut scene = UiScene::new(Handle::default());
         let id = scene.add(scene.root(), visual).unwrap();
         scene.move_pointer(Some(Vec2::splat(50.)));
@@ -344,9 +344,9 @@ fn custom_button_path_follows_the_parent_and_button_offsets() -> Result<(), Scen
         .add(
             card,
             Button::new("Play")
+                .with_path(path)
                 .size(80., 32.)
-                .at(20., 12.)
-                .with_path(path),
+                .at(20., 12.),
         )
         .unwrap();
     let visual = &scene.nodes[button.node.index].visual;
@@ -419,11 +419,11 @@ fn nested_rows_and_columns_advance_past_positioned_children_and_keep_their_size(
     let column = scene
         .add(
             scene.root(),
-            Column::new().at(20., 30.).size(400., 100.).spacing(6.),
+            Column::new().spacing(6.).at(20., 30.).size(400., 100.),
         )
         .unwrap();
     let row = scene
-        .add(column, Row::new().at(10., 8.).size(360., 48.).spacing(8.))
+        .add(column, Row::new().spacing(8.).at(10., 8.).size(360., 48.))
         .unwrap();
     scene
         .add(row, Button::new("Cancel").size(80., 48.))
@@ -476,9 +476,9 @@ fn grid_uses_equal_columns_and_starts_each_row_below_the_lowest_child() {
             scene.root(),
             Grid::new(2)
                 .unwrap()
+                .spacing(10., 6.)
                 .at(20., 30.)
-                .size(210., 200.)
-                .spacing(10., 6.),
+                .size(210., 200.),
         )
         .unwrap();
     let first = scene
@@ -503,7 +503,10 @@ impl Widget for Toolbar {
     type Parts = WidgetId<Button>;
 
     fn container_layout(&self) -> ContainerLayout {
-        ContainerLayout::Row { spacing: 4. }
+        ContainerLayout::Row {
+            spacing: 4.,
+            align: Align::Start,
+        }
     }
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {

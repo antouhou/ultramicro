@@ -15,6 +15,7 @@ use grafo::lyon::{
     path::{FillRule, Path, Winding, builder::BorderRadii},
 };
 use grafo::{Scene, SceneContext, SceneCreationError, WgpuBackendError, WgpuRenderTarget};
+pub use placement::{Align, Anchor, Padding, Placed};
 use removal::RemovedVisuals;
 use renderer::SceneOutput;
 pub use renderer::UltramicroPlugin;
@@ -34,6 +35,7 @@ pub use window::WindowUi;
 
 mod behavior;
 mod containers;
+mod placement;
 mod position;
 mod removal;
 mod renderer;
@@ -79,6 +81,39 @@ pub trait Widget: Any + Send + Sync {
 
     fn layout(&self) -> WidgetLayout {
         WidgetLayout::default()
+    }
+
+    /// Set the top left relative to the parent, while keeping this widget in flow.
+    fn at(self, x: f32, y: f32) -> Placed<Self>
+    where
+        Self: Sized,
+    {
+        Placed::from(self).at(x, y)
+    }
+
+    /// Override the widget's size in logical pixels.
+    fn size(self, width: f32, height: f32) -> Placed<Self>
+    where
+        Self: Sized,
+    {
+        Placed::from(self).size(width, height)
+    }
+
+    /// Match the same point on the parent's padded area and the child, then apply a signed offset.
+    /// Anchored widgets take no space in the parent's flow.
+    fn anchor(self, anchor: Anchor, x: f32, y: f32) -> Placed<Self>
+    where
+        Self: Sized,
+    {
+        Placed::from(self).anchor(anchor, x, y)
+    }
+
+    /// Inset the area available to direct children.
+    fn padding(self, padding: impl Into<Padding>) -> Placed<Self>
+    where
+        Self: Sized,
+    {
+        Placed::from(self).padding(padding)
     }
 
     /// Choose how to place direct children as they are added.
@@ -141,6 +176,7 @@ struct WidgetNode {
     last_child: Option<usize>,
     previous_sibling: Option<usize>,
     next_sibling: Option<usize>,
+    viewport_anchor: Option<(Anchor, Vec2)>,
     children: ChildPlacement,
     local: InternalWidgetState,
     effective: InternalWidgetState,
@@ -158,6 +194,7 @@ impl WidgetNode {
             last_child: None,
             previous_sibling: None,
             next_sibling: None,
+            viewport_anchor: None,
             children: ChildPlacement::default(),
             local: InternalWidgetState::default(),
             effective: InternalWidgetState::default(),
@@ -166,7 +203,11 @@ impl WidgetNode {
         }
     }
 
-    fn child(nodes: &WidgetNodes, parent: usize, widget: &impl Widget) -> (Self, ChildPlacement) {
+    fn child(
+        nodes: &WidgetNodes,
+        parent: usize,
+        placed: &Placed<impl Widget>,
+    ) -> (Self, ChildPlacement) {
         let container = &nodes[parent];
         let first = &nodes[container.jump];
         let second = &nodes[first.jump];
@@ -178,7 +219,8 @@ impl WidgetNode {
             parent
         };
         let mut placement = container.children;
-        let (position, size) = placement.place(container.visual.bounds, widget.layout());
+        let (position, size) =
+            placement.place(container.visual.bounds.size(), parent == 0, placed.layout);
         let mut visual = Visual::new(position, size);
         visual.resolve_transform(&container.visual);
         let child = Self {
@@ -189,7 +231,12 @@ impl WidgetNode {
             last_child: None,
             previous_sibling: container.last_child,
             next_sibling: None,
-            children: ChildPlacement::new(widget.container_layout()),
+            viewport_anchor: if parent == 0 {
+                placed.layout.anchor_offset()
+            } else {
+                None
+            },
+            children: ChildPlacement::new(placed.widget.container_layout(), placed.layout.padding),
             local: InternalWidgetState::default(),
             effective: container.effective,
             visual,
@@ -301,20 +348,21 @@ impl UiScene {
     }
 
     /// Insert a widget under this scene's root or another widget.
-    /// An explicit position overrides the parent's container layout.
+    /// A widget placed with `at` participates in flow. An anchored widget does not.
     pub fn add<W: Widget>(
         &mut self,
         parent: impl Into<NodeId>,
-        widget: W,
+        widget: impl Into<Placed<W>>,
     ) -> Result<WidgetId<W>, SceneError> {
         let parent = self.index(parent.into())?;
-        let (child, placement) = WidgetNode::child(&self.nodes, parent, &widget);
+        let placed = widget.into();
+        let (child, placement) = WidgetNode::child(&self.nodes, parent, &placed);
         child.visual.validate_placement()?;
 
         // Building can append descendants. Validate the entire new branch before
         // publishing it to the parent or running sync and hover callbacks.
         let first = child.id;
-        let id = self.build_child(child, widget);
+        let id = self.build_child(child, placed.widget);
         let end = self.nodes.next_id();
         for index in first + 1..end {
             if let Err(error) = self.nodes[index].visual.validate_placement() {

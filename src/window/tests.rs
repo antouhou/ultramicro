@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Button, Card, Slider, WidgetId};
+use crate::{Anchor, Button, Card, Slider, Widget, WidgetId};
 use bevy::{
     ecs::system::RunSystemOnce,
     input::{ButtonState, mouse::MouseButtonInput},
@@ -11,6 +11,7 @@ use bevy::{
 struct Controls {
     left: WidgetId<Button>,
     right: WidgetId<Button>,
+    close: WidgetId<Button>,
 }
 
 fn spawn_controls(mut ui: WindowUi) {
@@ -18,6 +19,10 @@ fn spawn_controls(mut ui: WindowUi) {
         Ok(Controls {
             left: scene.add_button(Rect::new(24., 24., 184., 72.), "Left"),
             right: scene.add_button(Rect::new(224., 24., 384., 72.), "Right"),
+            close: scene.add(
+                scene.root(),
+                Button::new("Close").anchor(Anchor::TopRight, -24., 24.),
+            )?,
         })
     })
     .unwrap();
@@ -41,6 +46,10 @@ fn buttons_share_one_window_target_across_resize_and_scale_changes() {
         .query::<(&UiScene, &MaterialNode<SceneTexture>, &Node, &Controls)>();
     let (scene, material, node, controls) = query.single(app.world()).unwrap();
     assert!(scene.hovered(controls.right).unwrap());
+    assert_eq!(
+        scene.position(controls.close).unwrap(),
+        Vec2::new(776., 24.)
+    );
     let target = scene.target.id();
     let material_id = material.0.id();
     assert_eq!((node.width, node.height), (percent(100), percent(100)));
@@ -63,6 +72,10 @@ fn buttons_share_one_window_target_across_resize_and_scale_changes() {
     assert_eq!(material.0.id(), material_id);
     assert_eq!(scene.scale_factor, 2.);
     assert!(scene.hovered(controls.left).unwrap());
+    assert_eq!(
+        scene.position(controls.close).unwrap(),
+        Vec2::new(536., 24.)
+    );
     let images = app.world().resource::<Assets<Image>>();
     let materials = app.world().resource::<Assets<SceneTexture>>();
     assert_eq!(images.len(), 1);
@@ -164,6 +177,88 @@ fn button(app: &mut App, window: Entity, state: ButtonState) {
             button: MouseButton::Left,
             state,
         }));
+}
+
+#[test]
+fn anchored_buttons_receive_clicks_in_resize_and_scale_event_order() {
+    let (mut app, window) = input_app();
+    let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    let width = app.world().get::<Window>(window).unwrap().width();
+    let (scene, controls) = query.single(app.world()).unwrap();
+    assert_eq!(scene.position(controls.close).unwrap().x, width - 184.);
+    move_to(&mut app, window, width - 80.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .resolution
+        .set_physical_resolution(800, 600);
+    app.world_mut()
+        .write_message(WindowEvent::WindowResized(WindowResized {
+            window,
+            width: 800.,
+            height: 600.,
+        }));
+    move_to(&mut app, window, 720.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .resolution
+        .set_scale_factor(1.25);
+    app.world_mut()
+        .write_message(WindowEvent::WindowScaleFactorChanged(
+            WindowScaleFactorChanged {
+                window,
+                scale_factor: 1.25,
+            },
+        ));
+    move_to(&mut app, window, 520.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert_eq!(scene.get(controls.close).unwrap().take_clicks(), 3);
+}
+
+#[test]
+fn combined_resolution_and_scale_override_use_the_reported_logical_size() {
+    let (mut app, window) = input_app();
+    let mut primary = app.world_mut().get_mut::<Window>(window).unwrap();
+    primary.resolution.set_scale_factor_override(Some(2.));
+    primary.resolution.set_physical_resolution(1440, 1080);
+    let size = primary.size();
+    // Bevy reports the new logical size before the override when the resize is synchronous.
+    app.world_mut()
+        .write_message(WindowEvent::WindowResized(WindowResized {
+            window,
+            width: size.x,
+            height: size.y,
+        }));
+    app.world_mut()
+        .write_message(WindowEvent::WindowScaleFactorChanged(
+            WindowScaleFactorChanged {
+                window,
+                scale_factor: 2.,
+            },
+        ));
+    move_to(&mut app, window, 620.);
+    button(&mut app, window, ButtonState::Pressed);
+    button(&mut app, window, ButtonState::Released);
+    app.update();
+
+    let mut query = app.world_mut().query::<(&mut UiScene, &Controls)>();
+    let (mut scene, controls) = query.single_mut(app.world_mut()).unwrap();
+    assert!(scene.get(controls.close).unwrap().clicked());
+    assert_eq!(
+        scene.position(controls.close).unwrap(),
+        Vec2::new(536., 24.)
+    );
 }
 
 #[test]

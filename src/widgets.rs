@@ -10,32 +10,16 @@ fn report_sync_error(error: SceneError) {
 }
 
 #[derive(Default)]
-pub struct Card {
-    layout: WidgetLayout,
-}
+pub struct Card;
 
 impl Card {
     pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
-        self
-    }
-
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
+        Self
     }
 }
 
 impl Widget for Card {
     type Parts = ();
-
-    fn layout(&self) -> WidgetLayout {
-        self.layout
-    }
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) {
         let bounds = builder.bounds();
@@ -83,7 +67,6 @@ pub struct ButtonParts {
 }
 
 pub struct Button {
-    layout: WidgetLayout,
     path: Option<Path>,
     caption: Label,
     click: Clickable,
@@ -92,21 +75,10 @@ pub struct Button {
 impl Button {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            layout: WidgetLayout::default().size(160., 48.),
             path: None,
             caption: Label::new(text),
             click: Clickable::new(),
         }
-    }
-
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
-        self
     }
 
     /// The path uses coordinates relative to the button's top left.
@@ -134,7 +106,7 @@ impl Widget for Button {
     type Parts = ButtonParts;
 
     fn layout(&self) -> WidgetLayout {
-        self.layout
+        WidgetLayout::default().size(160., 48.)
     }
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {

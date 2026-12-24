@@ -15,6 +15,8 @@ pub enum SceneError {
     WrongOwner,
     #[error("the ID does not match the widget or behavior")]
     InvalidComponent,
+    #[error("viewport dimensions must be finite and nonnegative")]
+    InvalidViewportSize,
     #[error("widget position must be finite")]
     InvalidPosition,
     #[error("transform must be finite")]

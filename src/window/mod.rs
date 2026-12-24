@@ -2,7 +2,7 @@ use crate::UiScene;
 use bevy::{
     asset::embedded_asset,
     camera::visibility::VisibilitySystems,
-    ecs::system::SystemParam,
+    ecs::{error::ResultSeverityExt, system::SystemParam},
     input::InputSystems,
     prelude::*,
     reflect::TypePath,
@@ -63,6 +63,7 @@ impl WindowUi<'_, '_> {
     ) -> Result<Entity> {
         let mut scene = UiScene::new(Handle::default());
         scene.set_scale_factor(self.window.scale_factor().into());
+        scene.set_viewport_size(self.window.size()).error()?;
         let controls = build(&mut scene)?;
         scene.move_pointer(self.window.cursor_position());
         let mut image = Image::new_uninit(
@@ -96,6 +97,14 @@ impl WindowUi<'_, '_> {
 }
 
 impl UiScene {
+    fn resize_window(&mut self, size: Vec2) {
+        match self.resize_viewport(size) {
+            Ok(true) => self.cancel_unprojectable_press(0),
+            Ok(false) => {}
+            Err(error) => error!("Failed to resize UI viewport: {error}"),
+        }
+    }
+
     /// Apply a window scale event in order with cursor and button events.
     /// Ignore scales that cannot preserve finite pointer coordinates.
     pub fn set_scale_factor(&mut self, scale: f64) {
@@ -230,7 +239,8 @@ fn route_input(
     mut buttons: ResMut<ButtonInput<MouseButton>>,
 ) {
     let mut captured_press = false;
-    for event in events.read() {
+    let mut events = events.read().peekable();
+    while let Some(event) = events.next() {
         match event {
             WindowEvent::CursorMoved(event) if event.window == *window => {
                 route_pointer(&mut layers, PointerUpdate::Move(Some(event.position)));
@@ -238,7 +248,32 @@ fn route_input(
             WindowEvent::CursorLeft(event) if event.window == *window => {
                 route_pointer(&mut layers, PointerUpdate::Move(None));
             }
+            WindowEvent::WindowResized(event) if event.window == *window => {
+                for (_, mut scene, ..) in &mut layers {
+                    scene.resize_window(Vec2::new(event.width, event.height));
+                }
+                // A synchronous Bevy resize already includes the accompanying scale override.
+                // OS scale changes emit a separate backend event before the scale event.
+                let update = if let Some(WindowEvent::WindowScaleFactorChanged(scale)) =
+                    events.peek()
+                    && scale.window == *window
+                {
+                    let update = PointerUpdate::Scale(scale.scale_factor);
+                    events.next();
+                    update
+                } else {
+                    PointerUpdate::Refresh
+                };
+                route_pointer(&mut layers, update);
+            }
             WindowEvent::WindowScaleFactorChanged(event) if event.window == *window => {
+                for (_, mut scene, ..) in &mut layers {
+                    let (scale, _) = scene.scaled_pointer(event.scale_factor);
+                    if scale != scene.scale_factor {
+                        let size = scene.viewport_size() * (scene.scale_factor / scale) as f32;
+                        scene.resize_window(size);
+                    }
+                }
                 route_pointer(&mut layers, PointerUpdate::Scale(event.scale_factor));
             }
             WindowEvent::WindowFocused(event) if event.window == *window && !event.focused => {
@@ -307,6 +342,9 @@ fn resize(
 ) {
     let size = extent(&window);
     for (mut scene, material) in &mut scenes {
+        if let Err(error) = scene.set_viewport_size(window.size()) {
+            error!("Failed to resize UI viewport: {error}");
+        }
         scene.set_scale_factor(window.scale_factor().into());
         if let Some(mut image) = images.get_mut(&scene.target)
             && image.texture_descriptor.size != size

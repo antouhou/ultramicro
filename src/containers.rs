@@ -1,4 +1,4 @@
-use crate::{Widget, WidgetBuilder, WidgetLayout};
+use crate::{Align, Anchor, Widget, WidgetBuilder};
 use bevy::prelude::Vec2;
 use std::num::NonZeroUsize;
 use thiserror::Error;
@@ -8,28 +8,36 @@ use thiserror::Error;
 pub enum ContainerLayout {
     Column {
         spacing: f32,
+        align: Align,
     },
     Row {
         spacing: f32,
+        align: Align,
     },
-    Stack,
+    Stack {
+        align: Anchor,
+    },
     Grid {
         columns: NonZeroUsize,
         spacing: Vec2,
+        align: Align,
     },
 }
 
 impl Default for ContainerLayout {
     fn default() -> Self {
-        Self::Column { spacing: 0. }
+        Self::Column {
+            spacing: 0.,
+            align: Align::Start,
+        }
     }
 }
 
 /// Places children left to right. Unsized children use a width of 160 pixels.
 #[derive(Default)]
 pub struct Row {
-    layout: WidgetLayout,
     spacing: f32,
+    align: Align,
 }
 
 impl Row {
@@ -37,18 +45,14 @@ impl Row {
         Self::default()
     }
 
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
-        self
-    }
-
     pub fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    /// Align children vertically within the padded row.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
         self
     }
 }
@@ -56,13 +60,10 @@ impl Row {
 impl Widget for Row {
     type Parts = ();
 
-    fn layout(&self) -> WidgetLayout {
-        self.layout
-    }
-
     fn container_layout(&self) -> ContainerLayout {
         ContainerLayout::Row {
             spacing: self.spacing,
+            align: self.align,
         }
     }
 
@@ -72,8 +73,8 @@ impl Widget for Row {
 /// Places children top to bottom.
 #[derive(Default)]
 pub struct Column {
-    layout: WidgetLayout,
     spacing: f32,
+    align: Align,
 }
 
 impl Column {
@@ -81,18 +82,14 @@ impl Column {
         Self::default()
     }
 
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
-        self
-    }
-
     pub fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    /// Align children horizontally within the padded column.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
         self
     }
 }
@@ -100,23 +97,20 @@ impl Column {
 impl Widget for Column {
     type Parts = ();
 
-    fn layout(&self) -> WidgetLayout {
-        self.layout
-    }
-
     fn container_layout(&self) -> ContainerLayout {
         ContainerLayout::Column {
             spacing: self.spacing,
+            align: self.align,
         }
     }
 
     fn build(&self, _builder: &mut WidgetBuilder<'_>) {}
 }
 
-/// Overlays children at the top left, with the last child on top.
+/// Overlays children, with the last child on top.
 #[derive(Default)]
 pub struct Stack {
-    layout: WidgetLayout,
+    align: Anchor,
 }
 
 impl Stack {
@@ -124,13 +118,9 @@ impl Stack {
         Self::default()
     }
 
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
+    /// Align each child to the same point in the padded stack.
+    pub fn align(mut self, align: Anchor) -> Self {
+        self.align = align;
         self
     }
 }
@@ -138,12 +128,8 @@ impl Stack {
 impl Widget for Stack {
     type Parts = ();
 
-    fn layout(&self) -> WidgetLayout {
-        self.layout
-    }
-
     fn container_layout(&self) -> ContainerLayout {
-        ContainerLayout::Stack
+        ContainerLayout::Stack { align: self.align }
     }
 
     fn build(&self, _builder: &mut WidgetBuilder<'_>) {}
@@ -156,32 +142,28 @@ pub struct ZeroColumns;
 /// Fills equal-width columns left to right. Each row ends at its lowest child edge.
 /// Explicit sizes can overflow a cell. A child placed with `at` still uses one cell.
 pub struct Grid {
-    layout: WidgetLayout,
     columns: NonZeroUsize,
     spacing: Vec2,
+    align: Align,
 }
 
 impl Grid {
     pub fn new(columns: usize) -> Result<Self, ZeroColumns> {
         Ok(Self {
-            layout: WidgetLayout::default(),
             columns: NonZeroUsize::new(columns).ok_or(ZeroColumns)?,
             spacing: Vec2::ZERO,
+            align: Align::Start,
         })
-    }
-
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.layout = self.layout.at(x, y);
-        self
-    }
-
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.layout = self.layout.size(width, height);
-        self
     }
 
     pub fn spacing(mut self, horizontal: f32, vertical: f32) -> Self {
         self.spacing = Vec2::new(horizontal, vertical);
+        self
+    }
+
+    /// Align children horizontally within their cells.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
         self
     }
 }
@@ -189,14 +171,11 @@ impl Grid {
 impl Widget for Grid {
     type Parts = ();
 
-    fn layout(&self) -> WidgetLayout {
-        self.layout
-    }
-
     fn container_layout(&self) -> ContainerLayout {
         ContainerLayout::Grid {
             columns: self.columns,
             spacing: self.spacing,
+            align: self.align,
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::{NodeId, SceneError, Transform, UiScene, view::Visual};
+use crate::{NodeId, SceneError, Transform, UiScene, WidgetNode, view::Visual};
 use bevy::prelude::Vec2;
 
 pub(super) fn validate_transform(transform: &Transform) -> Result<(), SceneError> {
@@ -74,7 +74,72 @@ impl Visual {
     }
 }
 
+impl WidgetNode {
+    fn viewport_position(&self, size: Vec2) -> Option<Vec2> {
+        let (anchor, offset) = self.viewport_anchor?;
+        Some(anchor.offset(size - self.visual.bounds.size()) + offset)
+    }
+}
+
 impl UiScene {
+    fn resolve_viewport(&mut self, size: Vec2) -> Result<(), SceneError> {
+        let mut child = self.nodes[0].last_child;
+        while let Some(index) = child {
+            let node = &mut self.nodes[index];
+            child = node.previous_sibling;
+            if let Some(position) = node.viewport_position(size)
+                && node.visual.position != position
+            {
+                node.visual.position = position;
+                self.resolve_transforms(index)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn viewport_size(&self) -> Vec2 {
+        self.nodes[0].visual.bounds.size()
+    }
+
+    // Window layers resolve hover together after all viewports have moved.
+    pub(super) fn resize_viewport(&mut self, size: Vec2) -> Result<bool, SceneError> {
+        if !size.is_finite() || size.min_element() < 0. {
+            return Err(SceneError::InvalidViewportSize);
+        }
+        let previous = self.viewport_size();
+        if previous == size {
+            return Ok(false);
+        }
+        if let Err(error) = self.resolve_viewport(size) {
+            self.resolve_viewport(previous)?;
+            return Err(error);
+        }
+        self.nodes[0].visual.bounds.max = size;
+        let mut child = self.nodes[0].last_child;
+        let mut moved = false;
+        while let Some(index) = child {
+            let node = &self.nodes[index];
+            child = node.previous_sibling;
+            if node
+                .viewport_position(previous)
+                .is_some_and(|position| position != node.visual.position)
+            {
+                self.queue_transforms(index);
+                moved = true;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Resize the logical viewport. Only anchored root children move.
+    pub fn set_viewport_size(&mut self, size: Vec2) -> Result<(), SceneError> {
+        if self.resize_viewport(size)? {
+            self.refresh_hit(0);
+            self.cancel_unprojectable_press(0);
+        }
+        Ok(())
+    }
+
     /// The widget's top left in logical pixels relative to its parent.
     pub fn position(&self, id: impl Into<NodeId>) -> Result<Vec2, SceneError> {
         Ok(self.nodes[self.widget_index(id.into())?].visual.position)
@@ -109,6 +174,7 @@ impl UiScene {
     }
 
     /// Move a subtree relative to its parent without changing sibling layout.
+    /// This clears any anchor even if the position stays the same.
     pub fn set_position(
         &mut self,
         id: impl Into<NodeId>,
@@ -119,16 +185,16 @@ impl UiScene {
             return Err(SceneError::InvalidPosition);
         }
         let previous = self.nodes[root].visual.position;
-        if previous == position {
-            return Ok(());
+        if previous != position {
+            self.nodes[root].visual.position = position;
+            if let Err(error) = self.resolve_transforms(root) {
+                self.nodes[root].visual.position = previous;
+                self.resolve_transforms(root)?;
+                return Err(error);
+            }
+            self.transforms_changed(root);
         }
-        self.nodes[root].visual.position = position;
-        if let Err(error) = self.resolve_transforms(root) {
-            self.nodes[root].visual.position = previous;
-            self.resolve_transforms(root)?;
-            return Err(error);
-        }
-        self.transforms_changed(root);
+        self.nodes[root].viewport_anchor = None;
         Ok(())
     }
 
@@ -159,6 +225,12 @@ impl UiScene {
     }
 
     fn transforms_changed(&mut self, root: usize) {
+        self.queue_transforms(root);
+        self.refresh_hit(root);
+        self.cancel_unprojectable_press(root);
+    }
+
+    fn queue_transforms(&mut self, root: usize) {
         let mut next = Some(root);
         while let Some(index) = next {
             let visual = &mut self.nodes[index].visual;
@@ -168,7 +240,9 @@ impl UiScene {
             }
             next = self.next_in_subtree(root, index, true);
         }
-        self.refresh_hit(root);
+    }
+
+    pub(super) fn cancel_unprojectable_press(&mut self, root: usize) {
         if let Some(press) = &self.pressed
             && self.in_subtree(root, press.index)
             && self.nodes[press.index]

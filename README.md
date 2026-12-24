@@ -1,6 +1,6 @@
 # ultramicro
 
-Retained Bevy UI. Grafo renders each widget tree to one transparent window texture.
+Retained Bevy UI. Tiny API, gigantic possibilities
 
 ## Use it
 
@@ -8,14 +8,14 @@ Add `UltramicroPlugin` after `DefaultPlugins` and register `setup` at `Startup`.
 
 ```rust
 use bevy::{ecs::error::ResultSeverityExt, prelude::{Component, Result}};
-use ultramicro::{Button, Card, Label, Slider, WidgetId, WindowUi};
+use ultramicro::{Button, Card, Label, Slider, Widget, WidgetId, WindowUi};
 
 #[derive(Component)]
 struct Controls { zoom: WidgetId<Slider>, reset: WidgetId<Button> }
 
 fn setup(mut ui: WindowUi) -> Result {
     ui.spawn(|scene| {
-        let card = scene.add(scene.root(), Card::new().at(24., 24.).size(160., 112.))?;
+        let card = scene.add(scene.root(), Card::new().padding(8.).at(24., 24.).size(176., 128.))?;
         scene.add(card, Label::new("Zoom"))?;
         let zoom = scene.add(card, Slider::new(-10., 10.))?;
         let reset = scene.add(card, Button::new("Reset"))?;
@@ -34,8 +34,12 @@ Query `(&mut UiScene, &Controls)` with `Changed<UiScene>` in `Update`.
 - `scene.get(controls.reset).error()?.clicked()` consumes pending clicks. Use `take_clicks()` for the count.
 - `scene.get(controls.zoom).error()?.set_value(0.)` resets zoom. `scene.read(controls.zoom).error()?.value()` reads it.
 
-Use `scene.set_position(id, position).error()?` to move a subtree relative to its parent
-without reflow. `scene.set_transform(id, transform)` also transforms descendants and hit regions.
+Import `Widget` for `.size(w, h)`, `.padding(8.)`, `.at(x, y)` and `.anchor(Anchor::TopRight, -24., 24.)`.
+Configure spacing and alignment first. Anchors stay out of flow and follow the parent's padded
+edges or the window. Standalone scenes set their logical size with `scene.set_viewport_size(size)`.
+
+`scene.set_position(id, position)` replaces anchoring without reflow.
+`scene.set_transform(id, transform)` preserves anchors and transforms descendants and hit regions.
 Use `scene.transform(id)` for local edits and `scene.world_transform(id)` for scene coordinates.
 Children inherit `set_visible` and `set_enabled` changes.
 `scene.remove(id).error()?` invalidates the subtree's widget and behavior IDs.
