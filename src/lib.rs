@@ -1,4 +1,4 @@
-pub use behavior::{Behavior, Clickable, HorizontalDrag, PointerEvent};
+pub use behavior::{AttachError, Behavior, Clickable, HorizontalDrag, PointerEvent};
 use bevy::{
     asset::uuid::Uuid,
     prelude::{Component, Handle, Image, Rect, Vec2},
@@ -21,7 +21,7 @@ use std::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
-use view::Visual;
+use view::{ErasedWidget, MountedWidget, Visual};
 pub use view::{ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
 pub use widgets::{Button, Card, Label, Slider};
 pub use window::WindowUi;
@@ -63,15 +63,18 @@ fn rounded_rect(bounds: Rect, radius: f32) -> Path {
 
 /// Build once on insertion. Synchronize retained parts after input or mutation.
 pub trait Widget: Any + Send + Sync {
+    /// Handles returned by `build` for this instance. Use `()` for static visuals.
+    type Parts: Send + Sync + 'static;
+
     fn layout(&self) -> WidgetLayout {
         WidgetLayout::default()
     }
 
-    /// Create the initial parts and child widgets.
-    fn build(&mut self, _builder: &mut WidgetBuilder<'_>) {}
+    /// Create visuals and children once and return the parts needed for updates.
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts;
 
-    /// Update existing parts and children after state or hover changes.
-    fn sync(&self, _view: &mut WidgetView<'_>) {}
+    /// Update the parts after construction, input, hover changes or mutation.
+    fn sync(&self, _parts: &Self::Parts, _view: &mut WidgetView<'_>) {}
 
     /// Return true to consume a drag and suppress the subsequent click.
     fn input(&mut self, _event: PointerEvent, _bounds: Rect) -> bool {
@@ -122,7 +125,7 @@ struct WidgetNode {
     previous_sibling: Option<usize>,
     next_y: f32,
     visual: Visual,
-    components: Vec<Box<dyn Widget>>,
+    components: Vec<Box<dyn ErasedWidget>>,
 }
 
 impl WidgetNode {
@@ -235,33 +238,40 @@ impl UiScene {
 
     /// Insert a widget under this scene's root or another widget.
     /// Children stack vertically unless their layout specifies a position.
-    pub fn add<W: Widget>(&mut self, parent: impl Into<NodeId>, mut widget: W) -> WidgetId<W> {
+    pub fn add<W: Widget>(&mut self, parent: impl Into<NodeId>, widget: W) -> WidgetId<W> {
         let parent = self.index(parent.into());
         let index = self.nodes.len();
         let child = WidgetNode::child(&mut self.nodes, parent, widget.layout());
         self.nodes.push(child);
         let node = self.node_id(index);
-        widget.build(&mut WidgetBuilder { scene: self, node });
-        self.nodes[index].components.push(Box::new(widget));
-        self.sync(index, 0);
-        self.consider_hover(index);
-        UiId {
-            node,
-            slot: 0,
-            marker: PhantomData,
-        }
+        let parts = widget.build(&mut WidgetBuilder { scene: self, node });
+        self.mount(node, widget, parts)
     }
 
     /// Share pointer input with the widget and its existing behaviors.
-    pub fn attach<B: Behavior>(&mut self, widget: impl Into<NodeId>, behavior: B) -> BehaviorId<B> {
+    ///
+    /// Returns an error without changing the scene for a foreign ID or the scene root.
+    pub fn attach<B: Behavior>(
+        &mut self,
+        widget: impl Into<NodeId>,
+        behavior: B,
+    ) -> Result<BehaviorId<B>, AttachError> {
         let node = widget.into();
-        let index = self.index(node);
-        assert_ne!(index, 0, "attach behaviors to a widget");
-        let components = &mut self.nodes[index].components;
+        if node.scene != self.id {
+            return Err(AttachError::WrongScene);
+        }
+        if node.index == 0 {
+            return Err(AttachError::SceneRoot);
+        }
+        Ok(self.mount(node, behavior, ()))
+    }
+
+    fn mount<W: Widget, K>(&mut self, node: NodeId, widget: W, parts: W::Parts) -> UiId<W, K> {
+        let components = &mut self.nodes[node.index].components;
         let slot = components.len();
-        components.push(Box::new(behavior));
-        self.sync(index, slot);
-        self.consider_hover(index);
+        components.push(Box::new(MountedWidget { widget, parts }));
+        self.sync(node.index, slot);
+        self.consider_hover(node.index);
         UiId {
             node,
             slot,
@@ -283,6 +293,15 @@ impl UiScene {
 
     /// Read state through a shared scene reference.
     pub fn read<T: Widget, K>(&self, id: UiId<T, K>) -> &T {
+        &self.mounted(id).widget
+    }
+
+    /// Borrow the parts returned by this widget's build, such as child IDs.
+    pub fn parts<W: Widget>(&self, id: WidgetId<W>) -> &W::Parts {
+        &self.mounted(id).parts
+    }
+
+    fn mounted<T: Widget, K>(&self, id: UiId<T, K>) -> &MountedWidget<T> {
         let component = &self.nodes[self.index(id.node)].components[id.slot];
         (component.as_ref() as &dyn Any)
             .downcast_ref()
@@ -395,8 +414,7 @@ impl UiScene {
         );
         let mut consumed_drag = false;
         for component in &mut components[..press.component_count] {
-            consumed_drag |= component.input(event, view.bounds());
-            component.sync(&mut view);
+            consumed_drag |= component.dispatch(event, &mut view);
         }
         consumed_drag
     }
@@ -457,26 +475,26 @@ impl UiScene {
 
 /// Mutable access synchronizes the retained visual when the borrow ends.
 pub struct UiMut<'a, T: Widget> {
-    value: &'a mut T,
+    mounted: &'a mut MountedWidget<T>,
     view: WidgetView<'a>,
     needs_sync: bool,
 }
 impl<T: Widget> Deref for UiMut<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value
+        &self.mounted.widget
     }
 }
 impl<T: Widget> DerefMut for UiMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.needs_sync = true;
-        self.value
+        &mut self.mounted.widget
     }
 }
 impl<T: Widget> Drop for UiMut<'_, T> {
     fn drop(&mut self) {
         if self.needs_sync {
-            self.value.sync(&mut self.view);
+            self.mounted.sync(&mut self.view);
         }
     }
 }

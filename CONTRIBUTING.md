@@ -1,0 +1,3 @@
+- No runtime panics. No swallowing errors. Use `thiserror`.
+- No global state.
+- Keep README.md as brief and minimal as possible. README is not a documentation dump.

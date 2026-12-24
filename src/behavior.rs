@@ -1,6 +1,15 @@
 use crate::{Widget, WidgetBuilder, WidgetView};
 use bevy::prelude::{Rect, Vec2};
 use std::{any::Any, mem};
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum AttachError {
+    #[error("the widget belongs to another scene")]
+    WrongScene,
+    #[error("cannot attach a behavior to the scene root")]
+    SceneRoot,
+}
 
 #[derive(Clone, Copy)]
 pub enum PointerEvent {
@@ -23,7 +32,9 @@ pub trait Behavior: Any + Send + Sync {
 }
 
 impl<B: Behavior> Widget for B {
-    fn build(&mut self, builder: &mut WidgetBuilder<'_>) {
+    type Parts = ();
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) {
         builder.enable_input();
     }
 
@@ -37,7 +48,7 @@ impl<B: Behavior> Widget for B {
         false
     }
 
-    fn sync(&self, view: &mut WidgetView<'_>) {
+    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) {
         Behavior::sync(self, view)
     }
 }
