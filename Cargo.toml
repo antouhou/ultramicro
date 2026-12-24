@@ -2,6 +2,7 @@
 name = "ultramicro"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Retained game UI widgets for Bevy, rendered with Grafo"
 repository = "https://github.com/antouhou/ultramicro"
 
