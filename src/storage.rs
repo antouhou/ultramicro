@@ -1,4 +1,4 @@
-use crate::{SceneError, WidgetNode};
+use crate::{SceneError, TextStyleDefaults, WidgetNode};
 use bevy::platform::collections::HashMap;
 use std::{
     mem,
@@ -49,6 +49,7 @@ impl<'a> NodeSlice<'a> {
 // Insertion order keeps each parent before its children. IDs stay fixed when
 // the backing storage is compacted and also determine sibling paint order.
 pub(super) struct WidgetNodes {
+    pub(super) base_text_style: TextStyleDefaults,
     entries: Vec<WidgetNode>,
     slots: HashMap<usize, usize>,
     next_id: usize,
@@ -57,8 +58,10 @@ pub(super) struct WidgetNodes {
 
 impl WidgetNodes {
     pub(super) fn new() -> Self {
+        let base_text_style = TextStyleDefaults::default();
         Self {
-            entries: vec![WidgetNode::root()],
+            entries: vec![WidgetNode::root(base_text_style.child())],
+            base_text_style,
             slots: HashMap::from_iter([(0, 0)]),
             next_id: 1,
             first_unattached: 0,
@@ -107,7 +110,7 @@ impl WidgetNodes {
             &mut self.entries[slot],
             WidgetNode {
                 id,
-                ..WidgetNode::root()
+                ..WidgetNode::root(self.base_text_style.child())
             },
         )
     }

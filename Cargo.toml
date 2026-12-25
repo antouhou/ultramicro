@@ -9,5 +9,9 @@ repository = "https://github.com/antouhou/ultramicro"
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["ui_bevy_render", "bevy_picking"] }
 grafo = "0.20.0"
+sys-locale = "0.3"
 thiserror = "2"
 transformator = "0.2"
+
+[dev-dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["default_font"] }

@@ -1,6 +1,6 @@
 use crate::{
-    Clickable, HorizontalDrag, PointerEvent, SceneError, ShapeId, TextId, Widget, WidgetBuilder,
-    WidgetLayout, WidgetView,
+    Clickable, HorizontalDrag, PointerEvent, SceneError, ShapeId, StyledText, TextId, TextStyle,
+    Widget, WidgetBuilder, WidgetLayout, WidgetView,
 };
 use bevy::prelude::{Rect, Vec2, error};
 use grafo::{Color, lyon::path::Path};
@@ -29,22 +29,28 @@ impl Widget for Card {
 }
 
 pub struct Label {
-    text: String,
+    caption: StyledText,
 }
 
 impl Label {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
+    pub fn new(text: impl Into<StyledText>) -> Self {
+        Self {
+            caption: text.into(),
+        }
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.caption.text
     }
 
     pub fn set_text(&mut self, text: &str) {
-        if self.text != text {
-            text.clone_into(&mut self.text);
+        if self.caption.text != text {
+            text.clone_into(&mut self.caption.text);
         }
+    }
+
+    pub fn set_text_style(&mut self, style: &TextStyle) {
+        self.caption.style.clone_from(style);
     }
 }
 
@@ -52,11 +58,12 @@ impl Widget for Label {
     type Parts = TextId;
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
-        builder.text(builder.bounds(), &self.text)
+        builder.text(builder.bounds(), self.caption.clone())
     }
 
     fn sync(&self, id: &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_text(*id, &self.text)
+        view.set_text(*id, self.text())
+            .and_then(|()| view.set_text_style(*id, &self.caption.style))
             .unwrap_or_else(report_sync_error);
     }
 }
@@ -73,7 +80,7 @@ pub struct Button {
 }
 
 impl Button {
-    pub fn new(text: impl Into<String>) -> Self {
+    pub fn new(text: impl Into<StyledText>) -> Self {
         Self {
             path: None,
             caption: Label::new(text),
@@ -99,6 +106,10 @@ impl Button {
 
     pub fn set_text(&mut self, text: &str) {
         self.caption.set_text(text);
+    }
+
+    pub fn set_text_style(&mut self, style: &TextStyle) {
+        self.caption.set_text_style(style);
     }
 }
 

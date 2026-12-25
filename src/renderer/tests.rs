@@ -6,6 +6,7 @@ use grafo::PixmapMut;
 mod drawing;
 mod gpu_images;
 mod paint;
+mod styled_text;
 
 fn nodes<W>(ui: &UiScene, id: WidgetId<W>) -> Vec<usize> {
     let visual = &ui.nodes[id.node.index].visual;
@@ -118,10 +119,11 @@ fn label_centers_both_lines_inside_the_button() {
     let Drawing::Text(label) = &mut ui.nodes[id.node.index].visual.parts[1].drawing else {
         panic!()
     };
-    let mut fonts = FontSystem::new();
+    let mut fonts = Fonts::new();
     label.shape(&mut fonts);
     let (_, options) = label.draw_args(
         &mut fonts,
+        ShapeDrawOptions::new(),
         TransformInstance::translation(bounds.min.x, bounds.min.y),
     );
     assert_eq!(label.buffer.layout_runs().count(), 2);
@@ -129,6 +131,7 @@ fn label_centers_both_lines_inside_the_button() {
 
     let (_, scaled) = label.draw_args(
         &mut fonts,
+        ShapeDrawOptions::new(),
         TransformInstance::scale(1., 2.)
             .then(&TransformInstance::translation(bounds.min.x, bounds.min.y)),
     );

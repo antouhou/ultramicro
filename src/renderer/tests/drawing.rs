@@ -23,7 +23,7 @@ impl Widget for Swatch {
 pub(super) fn renderer() -> Result<UiRenderer> {
     Ok(UiRenderer {
         context: tasks::block_on(SceneContext::try_new())?,
-        fonts: FontSystem::new(),
+        fonts: Fonts::new(),
         next_shape_key: 0,
         textures: TextureCache::default(),
     })

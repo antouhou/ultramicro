@@ -59,6 +59,9 @@ Implement [`Widget`](src/lib.rs) on your type. No registration required.
    - Pass a Bevy `Handle<Image>` to `builder.rect(bounds, &icon)` or add `Texture::new(&icon).nearest().size(32., 32.)` for pixel art. Use `.premultiplied()` for opaque or premultiplied images.
      To release the CPU copy, set `ImageLoaderSettings.asset_usage` to `RenderAssetUsages::RENDER_WORLD` when loading the image in Bevy.
    - `builder.text(bounds, text)` returns a `TextId` for text drawn inside a rectangle. Use `view.set_text(id, text)` to change the caption in place.
+     Labels, buttons and `builder.text` also accept `style.text("Settings")` with `let style = TextStyle::new().font_size(24.);`.
+     Use `.font("Arial, sans-serif")` or pass a Bevy font handle. Set inherited properties with `scene.set_default_text_style(card, &style)?`.
+     Use `view.set_text_style(id, &style)?` to change one caption's overrides.
 3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes.
 4. In `sync`, check `view.enabled()` for styling and handle errors from part and child access.
    `view.set_transform(id, transform)` applies an `ultramicro::Transform` to a shape or text.

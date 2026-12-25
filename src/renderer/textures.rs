@@ -49,6 +49,14 @@ fn needs_mipmaps(sampling: TextureSampling) -> bool {
     )
 }
 
+impl Paint {
+    pub(super) fn draw_options(&self) -> ShapeDrawOptions {
+        let mut options = ShapeDrawOptions::new().blend_mode(self.blend_mode);
+        options.paint.fill = self.fill.clone();
+        options
+    }
+}
+
 impl PartId {
     pub(super) fn invalidate(self, ui: &mut UiScene) {
         let widget = self.owner.index;
@@ -359,8 +367,7 @@ impl TextureCache {
         location: PartId,
         paint: &Paint,
     ) -> ShapeDrawOptions {
-        let mut options = ShapeDrawOptions::new().blend_mode(paint.blend_mode);
-        options.paint.fill = paint.fill.clone();
+        let mut options = paint.draw_options();
         let Some(layers) = paint.layers.as_deref() else {
             drawn.texture_bindings.remove(&key);
             return options;

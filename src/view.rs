@@ -1,11 +1,12 @@
 use crate::{
-    Anchor, ContainerLayout, NodeId, Padding, Paint, Placed, PointerEvent, SceneError, Transform,
-    UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode, position, storage::NodeSlice,
+    Anchor, ContainerLayout, NodeId, Padding, Paint, Placed, PointerEvent, SceneError, StyledText,
+    TextStyle, Transform, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode, position,
+    storage::NodeSlice, text::ResolvedTextStyle,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
     BorderRadii, Color, DrawMode, Shape, StrokeGeometryOptions,
-    cosmic_text::{Buffer, Metrics},
+    cosmic_text::Buffer,
     lyon::{
         math,
         path::{Path, Winding},
@@ -151,6 +152,10 @@ pub(crate) struct Caption {
     pub text: String,
     pub bounds: Rect,
     pub buffer: Buffer,
+    pub(super) style: TextStyle,
+    pub(super) resolved: ResolvedTextStyle,
+    pub(super) clip: Option<usize>,
+    pub(super) key: Option<u64>,
     pub(super) needs_shape: bool,
 }
 
@@ -343,11 +348,25 @@ impl WidgetBuilder<'_> {
         self.push_shape(shape, DrawMode::Stroke, paint)
     }
 
-    pub fn text(&mut self, bounds: Rect, text: impl Into<String>) -> TextId {
-        let mut buffer = Buffer::new_empty(Metrics::new(16., 22.));
-        buffer.set_size(Some(bounds.width()), Some(bounds.height()));
+    pub fn text(&mut self, bounds: Rect, text: impl Into<StyledText>) -> TextId {
+        let StyledText { text, style } = text.into();
+        let resolved = style.resolve(
+            &self.scene.nodes[self.node.index]
+                .text_style_defaults
+                .effective,
+        );
+        let buffer = Buffer::new_empty(resolved.layout.metrics());
+        let bounds = if bounds.is_empty() || !bounds.size().is_finite() {
+            Rect::default()
+        } else {
+            bounds
+        };
         TextId(self.push(Drawing::Text(Box::new(Caption {
-            text: text.into(),
+            text,
+            style,
+            resolved,
+            clip: None,
+            key: None,
             bounds,
             buffer,
             needs_shape: true,
@@ -359,6 +378,7 @@ impl WidgetBuilder<'_> {
 pub struct WidgetView<'a> {
     node: NodeId,
     visual: &'a mut Visual,
+    text_style_defaults: &'a ResolvedTextStyle,
     following_nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
@@ -423,6 +443,24 @@ impl WidgetView<'_> {
             text.clone_into(&mut label.text);
             label.needs_shape = true;
             self.mark_dirty(id.slot);
+        }
+        Ok(())
+    }
+
+    /// Replace all overrides. An empty style restores inheritance.
+    pub fn set_text_style(
+        &mut self,
+        TextId(id): TextId,
+        style: &TextStyle,
+    ) -> Result<(), SceneError> {
+        self.check_owner(id.owner)?;
+        if let Drawing::Text(caption) = &mut self.visual.parts[id.slot].drawing
+            && caption.style != *style
+        {
+            caption.style.clone_from(style);
+            if caption.inherit(self.text_style_defaults) {
+                self.mark_dirty(id.slot);
+            }
         }
         Ok(())
     }
@@ -533,6 +571,7 @@ pub(super) fn borrow_node<'a>(
         WidgetView {
             node,
             visual: &mut current.visual,
+            text_style_defaults: &current.text_style_defaults.effective,
             enabled: current.effective.enabled,
             following_nodes,
             pending_updates,

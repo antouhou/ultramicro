@@ -1,5 +1,5 @@
 use crate::{
-    NodeId, PartId, UiScene,
+    Align as Placement, NodeId, PartId, TextOverflow, TextWrap, UiScene,
     view::{Caption, Drawing, Visual, VisualPart},
     window,
 };
@@ -19,16 +19,19 @@ use bevy::{
         texture::GpuImage,
     },
 };
+use fonts::Fonts;
 use grafo::{
     Color, CosmicText, GlyphContent, PositionedGlyph, Scene, SceneContext, Shape, ShapeDrawOptions,
     TextSource, TransformInstance,
-    cosmic_text::{Align, Attrs, CacheKey, FontSystem, Shaping, Weight},
+    cosmic_text::{Align, CacheKey, Ellipsize, EllipsizeHeightLimit, Shaping, Wrap},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 use textures::{TextureBinding, TextureCache};
 use thiserror::Error;
 
+mod fonts;
 mod image_conversion;
+mod paragraphs;
 mod textures;
 
 #[derive(Debug, Error)]
@@ -42,7 +45,7 @@ enum RendererError {
 #[derive(Resource)]
 struct UiRenderer {
     context: SceneContext,
-    fonts: FontSystem,
+    fonts: Fonts,
     next_shape_key: u64,
     textures: TextureCache,
 }
@@ -80,33 +83,74 @@ impl TextSource for RetainedText<'_> {
 }
 
 impl Caption {
-    fn shape(&mut self, fonts: &mut FontSystem) {
+    fn shape(&mut self, fonts: &mut Fonts) {
         let buffer = &mut self.buffer;
-        buffer.set_text(
-            &self.text,
-            &Attrs::new().weight(Weight::BOLD),
-            Shaping::Advanced,
-            Some(Align::Center),
-        );
-        buffer.shape_until_scroll(fonts, false);
+        // On platforms without system fonts the first Bevy font may still be loading.
+        if fonts.system.db().is_empty() {
+            buffer.lines.clear();
+            self.needs_shape = false;
+            return;
+        }
+        let layout = &self.resolved.layout;
+        let metrics = layout.metrics();
+        buffer.set_metrics(metrics);
+        buffer.set_wrap(match layout.wrap {
+            TextWrap::None => Wrap::None,
+            TextWrap::Character => Wrap::Glyph,
+            TextWrap::Word => Wrap::Word,
+            TextWrap::WordOrCharacter => Wrap::WordOrGlyph,
+        });
+        // Align the full block before Grafo clips it. Only ellipsis needs a layout limit.
+        let (height, overflow) = match layout.overflow {
+            TextOverflow::Clip => (None, Ellipsize::None),
+            TextOverflow::Ellipsis => {
+                let height = self.bounds.height();
+                (
+                    Some(height),
+                    Ellipsize::End(EllipsizeHeightLimit::Height(height)),
+                )
+            }
+        };
+        buffer.set_size(Some(self.bounds.width()), height);
+        buffer.set_ellipsize(overflow);
+        let align = match layout.align {
+            Placement::Start => Align::Left,
+            Placement::Center => Align::Center,
+            Placement::End => Align::Right,
+        };
+        // Cosmic Text uses the attributes' line height when deciding where to ellipsize.
+        let mut attrs = fonts.attrs(layout).metrics(metrics);
+        let spacing = layout.letter_spacing / metrics.font_size;
+        if spacing.is_finite() && spacing != 0. {
+            attrs = attrs.letter_spacing(spacing);
+        }
+        let text = paragraphs::normalize(&self.text);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut fonts.system, false);
+        if let Some(height) = height {
+            paragraphs::fit_ellipsis(buffer, &mut fonts.system, height);
+        }
         self.needs_shape = false;
     }
 
     fn draw_args<'a>(
         &'a self,
-        fonts: &'a mut FontSystem,
+        fonts: &'a mut Fonts,
+        options: ShapeDrawOptions,
         transform: TransformInstance,
     ) -> (RetainedText<'a>, ShapeDrawOptions) {
         let bounds = self.bounds;
         let buffer = &self.buffer;
         let height: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
-        let top = bounds.min.y.midpoint(bounds.max.y) - height * 0.5;
+        let top = bounds.min.y
+            + self
+                .resolved
+                .vertical_align
+                .offset(bounds.height() - height);
         let placement = TransformInstance::translation(bounds.min.x, top);
         (
-            RetainedText(CosmicText::new(buffer, fonts, None)),
-            ShapeDrawOptions::new()
-                .color(Color::rgb(255, 255, 255))
-                .transform(placement.then(&transform)),
+            RetainedText(CosmicText::new(buffer, &mut fonts.system, None)),
+            options.transform(placement.then(&transform)),
         )
     }
 }
@@ -159,11 +203,39 @@ impl VisualPart {
                 if caption.needs_shape {
                     caption.shape(&mut renderer.fonts);
                 }
-                let (source, options) = caption.draw_args(&mut renderer.fonts, transform);
+                let bounds = caption.bounds;
+                let rect = Shape::rect([bounds.min.into(), bounds.max.into()]);
+                let clip_options = ShapeDrawOptions::new()
+                    .color(Color::TRANSPARENT)
+                    .transform(transform);
+                let clip = match caption.clip {
+                    Some(id) => drawn
+                        .scene
+                        .replace_with_shape(id, &rect, None, clip_options)?,
+                    None => {
+                        let id = drawn
+                            .scene
+                            .add_shape(&rect, Some(root), None, clip_options)?;
+                        caption.clip = Some(id);
+                        id
+                    }
+                };
+                let paint = &caption.resolved.paint;
+                let options = if caption.key.is_some() || paint.layers.is_some() {
+                    let key = *caption.key.get_or_insert_with(|| {
+                        let key = renderer.next_shape_key;
+                        renderer.next_shape_key += 1;
+                        key
+                    });
+                    renderer.textures.paint(drawn, images, key, location, paint)
+                } else {
+                    paint.draw_options()
+                };
+                let (source, options) = caption.draw_args(&mut renderer.fonts, options, transform);
                 if let Some(node) = self.node {
                     drawn.scene.replace_with_text(node, source, options)?;
                 } else {
-                    self.node = Some(drawn.scene.add_text(source, Some(root), options)?);
+                    self.node = Some(drawn.scene.add_text(source, Some(clip), options)?);
                 }
             }
         }
@@ -267,6 +339,9 @@ impl DrawnScene {
         let removed = &mut ui.removed_visuals;
         if !removed.roots.is_empty() {
             self.scene.remove_subtrees(removed.roots.drain(..), |_| {});
+            for key in removed.captions.drain(..) {
+                self.texture_bindings.remove(&key);
+            }
             for key in removed.shapes.drain(..) {
                 self.scene.remove_shape(key);
                 self.shape_keys.remove(&key);
@@ -347,7 +422,7 @@ fn initialize_renderer(
     }
     commands.insert_resource(UiRenderer {
         context: super::init(&instance, &adapter, &device, &queue)?,
-        fonts: FontSystem::new(),
+        fonts: Fonts::new(),
         next_shape_key: 0,
         textures: TextureCache::new(sampler.0.clone()),
     });
@@ -356,6 +431,8 @@ fn initialize_renderer(
 
 type SceneExtractionState = SystemState<(
     Res<'static, Assets<Image>>,
+    Option<Res<'static, Assets<Font>>>,
+    Option<MessageReader<'static, 'static, AssetEvent<Font>>>,
     MessageReader<'static, 'static, AssetEvent<Image>>,
     Query<'static, 'static, (Ref<'static, RenderEntity>, &'static mut UiScene)>,
 )>;
@@ -412,7 +489,14 @@ fn extract_scenes(
     outputs: Query<(Entity, MainEntity), With<SceneOutput>>,
 ) -> Result {
     let state = state.get_or_insert_with(|| SystemState::new(&mut main));
-    let (images, mut events, mut scenes_in_main) = state.get_mut(&mut main)?;
+    let (images, fonts, mut font_events, mut events, mut scenes_in_main) =
+        state.get_mut(&mut main)?;
+    let fonts_changed = fonts.is_some_and(|assets| {
+        renderer.fonts.update(
+            &assets,
+            font_events.iter_mut().flat_map(|reader| reader.read()),
+        )
+    });
     // Suspend outputs whose owners Bevy has filtered out of the scene query.
     for (entity, owner) in &outputs {
         if !scenes_in_main.contains(owner) {
@@ -430,12 +514,20 @@ fn extract_scenes(
         // Missing output can mean a scene is resuming or its previous attachment failed.
         // Retrying an unchanged failure would rebind the same images every frame.
         let resuming = existing.is_none() && !ui.attachment_failed;
-        if !ui.is_changed() && !entity.is_changed() && !resuming && updates.is_empty() {
+        if !ui.is_changed()
+            && !entity.is_changed()
+            && !resuming
+            && !fonts_changed
+            && updates.is_empty()
+        {
             continue;
         }
         let attachment =
             (ui.is_added() || entity.is_changed() || existing.is_none()).then_some(entity.id());
         let ui = ui.bypass_change_detection();
+        if ui.output.is_some() && (fonts_changed || attachment.is_some()) {
+            ui.invalidate_fonts();
+        }
         // The asset events for every scene have already been read.
         let (output, needs_render) =
             match update_output(ui, &images, &mut renderer, attachment, updates) {
@@ -478,7 +570,13 @@ fn render_scenes(
             continue;
         };
         let view = &image.texture_view;
-        if drawn.last_view != Some(view.id()) || !changed.is_disjoint(&drawn.shape_keys) {
+        if drawn.last_view != Some(view.id())
+            || (!changed.is_empty()
+                && drawn
+                    .texture_bindings
+                    .keys()
+                    .any(|key| changed.contains(key)))
+        {
             super::render(&mut drawn.scene, view).error()?;
             drawn.last_view = Some(view.id());
         }

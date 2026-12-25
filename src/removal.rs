@@ -4,6 +4,7 @@ use crate::{NodeId, SceneError, UiScene, view::Drawing};
 pub(super) struct RemovedVisuals {
     pub roots: Vec<usize>,
     pub shapes: Vec<u64>,
+    pub captions: Vec<u64>,
 }
 
 impl UiScene {
@@ -48,8 +49,10 @@ impl UiScene {
         loop {
             let removed = self.nodes.take(index);
             for part in removed.visual.parts {
-                if let Drawing::Shape { key: Some(key), .. } = part.drawing {
-                    self.removed_visuals.shapes.push(key);
+                match part.drawing {
+                    Drawing::Shape { key: Some(key), .. } => self.removed_visuals.shapes.push(key),
+                    Drawing::Text(caption) => self.removed_visuals.captions.extend(caption.key),
+                    Drawing::Shape { key: None, .. } => {}
                 }
             }
             if index == root {

@@ -32,6 +32,8 @@ use std::{
     ops::{Deref, DerefMut},
 };
 use storage::WidgetNodes;
+use text::TextStyleDefaults;
+pub use text::{StyledText, TextOverflow, TextStyle, TextWrap};
 pub use transformator::Transform;
 use view::{ChildPlacement, ErasedWidget, MountedWidget, Visual};
 pub use view::{PartId, ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView};
@@ -47,6 +49,7 @@ mod removal;
 mod renderer;
 mod state;
 mod storage;
+mod text;
 mod view;
 mod widgets;
 mod window;
@@ -184,6 +187,7 @@ struct WidgetNode {
     next_sibling: Option<usize>,
     viewport_anchor: Option<(Anchor, Vec2)>,
     children: ChildPlacement,
+    text_style_defaults: TextStyleDefaults,
     local: InternalWidgetState,
     effective: InternalWidgetState,
     visual: Visual,
@@ -191,7 +195,7 @@ struct WidgetNode {
 }
 
 impl WidgetNode {
-    fn root() -> Self {
+    fn root(text_style_defaults: TextStyleDefaults) -> Self {
         Self {
             id: 0,
             parent: 0,
@@ -204,6 +208,7 @@ impl WidgetNode {
             children: ChildPlacement::default(),
             local: InternalWidgetState::default(),
             effective: InternalWidgetState::default(),
+            text_style_defaults,
             visual: Visual::new(Vec2::ZERO, Vec2::ZERO),
             components: Vec::new(),
         }
@@ -245,6 +250,7 @@ impl WidgetNode {
             children: ChildPlacement::new(placed.widget.container_layout(), placed.layout.padding),
             local: InternalWidgetState::default(),
             effective: container.effective,
+            text_style_defaults: container.text_style_defaults.child(),
             visual,
             components: Vec::new(),
         };
