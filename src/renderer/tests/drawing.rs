@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Anchor, Button, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder, WidgetView};
+use grafo::lyon::path::Path;
 
 struct Swatch {
     line: Color,
@@ -101,6 +102,74 @@ fn shapes_overlap_in_draw_order_and_the_line_can_be_recolored() -> Result {
     assert_eq!(after[13 * 80 + 52], before[13 * 80 + 52]);
     assert_eq!(nodes(&ui, swatch), original);
     assert_eq!(renderer.next_shape_key, 4);
+    Ok(())
+}
+
+struct OutlinedIcon {
+    image: Handle<Image>,
+    path: Option<Path>,
+}
+
+impl Widget for OutlinedIcon {
+    type Parts = (ShapeId, ShapeId);
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
+        let fill = builder.rect(Rect::new(0., 4., 16., 20.), &self.image);
+        let border = builder.line(Vec2::ZERO, Vec2::ZERO, 4., Color::rgb(255, 0, 0));
+        (fill, border)
+    }
+
+    fn sync(&self, (fill, border): &Self::Parts, view: &mut WidgetView<'_>) {
+        for id in [*fill, *border] {
+            if let Some(path) = &self.path {
+                view.set_shape(id, path.clone()).unwrap();
+            } else {
+                view.set_offset(id, Vec2::new(8., 0.)).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn replacing_cached_paths_preserves_stroke_texture_and_transform() -> Result {
+    let mut renderer = renderer()?;
+    let mut images = Assets::default();
+    let image = images.add(Image::default());
+    let mut gpu = RenderAssets::default();
+    gpu_images::upload(&renderer.context, &mut images, &mut gpu)?;
+    let mut ui = UiScene::new(Handle::default());
+    let icon = ui.add(ui.root(), OutlinedIcon { image, path: None })?;
+    let mut drawn = DrawnScene::new(&renderer.context, ui.target.clone(), UVec2::new(64, 24))?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
+    renderer.textures.prepare(&renderer.context, &gpu);
+    let original = nodes(&ui, icon);
+    assert_eq!(pixels(&mut drawn)?[12 * 64 + 16], [255; 4]);
+
+    let path = crate::rounded_rect(Rect::new(24., 4., 40., 20.), 4.);
+    ui.get(icon)?.path = Some(Path::new());
+    ui.get(icon)?.path = Some(path.clone());
+    assert_eq!(ui.pending_updates, [icon.node.index]);
+    drawn.apply(&mut ui, &mut renderer, &images)?;
+    let changed = pixels(&mut drawn)?;
+    assert_eq!(changed[12 * 64 + 16], [0; 4]);
+    assert_eq!(changed[12 * 64 + 29], [0; 4]);
+    assert_eq!(changed[12 * 64 + 31], [0, 0, 255, 255]);
+    assert_eq!(changed[12 * 64 + 40], [255; 4]);
+
+    ui.get(icon)?.path = Some(Path::new());
+    drawn.apply(&mut ui, &mut renderer, &images)?;
+    assert!(pixels(&mut drawn)?.iter().all(|pixel| *pixel == [0; 4]));
+    ui.get(icon)?.path = Some(path);
+    drawn.apply(&mut ui, &mut renderer, &images)?;
+    assert_eq!(pixels(&mut drawn)?, changed);
+    assert_eq!(nodes(&ui, icon), original);
+    assert_eq!(renderer.next_shape_key, 2);
+    assert_eq!(drawn.texture_bindings.len(), 1);
+    ui.remove(icon)?;
+    drawn.apply(&mut ui, &mut renderer, &images)?;
+    assert!(drawn.shape_keys.is_empty());
+    assert!(drawn.texture_bindings.is_empty());
     Ok(())
 }
 

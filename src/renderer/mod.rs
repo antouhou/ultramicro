@@ -179,8 +179,13 @@ impl VisualPart {
                 draw_mode,
                 paint,
                 key,
+                geometry_dirty,
             } => {
                 let key = match *key {
+                    Some(key) if *geometry_dirty => {
+                        drawn.scene.load_shape(&*shape, key, None)?;
+                        key
+                    }
                     Some(key) => key,
                     None => {
                         let loaded = drawn.load_shape(renderer, shape)?;
@@ -188,6 +193,7 @@ impl VisualPart {
                         loaded
                     }
                 };
+                *geometry_dirty = false;
                 let options = renderer
                     .textures
                     .paint(drawn, images, key, location, paint)

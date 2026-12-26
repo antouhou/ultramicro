@@ -18,3 +18,12 @@ a slider, a natural instant is that "Cancel" button would exit the menu/go back 
 When implementing navigation for a widget, ask yourself:
 - What is the least amount of friction for the user?
 - What user would intuitively expect in a given context for each button?
+
+## Preventing navigation
+
+If you have a confirmation dialog open, just add it to the root and disable the rest of subtrees: 
+```Rust
+scene.set_enabled(menu, false)?;
+scene.set_visible(popup, true)?;
+scene.focus(no)?;
+```

@@ -165,6 +165,7 @@ pub(crate) enum Drawing {
         draw_mode: DrawMode,
         paint: Paint,
         key: Option<u64>,
+        geometry_dirty: bool,
     },
     Text(Box<Caption>),
 }
@@ -309,6 +310,7 @@ impl WidgetBuilder<'_> {
             draw_mode,
             paint: paint.into(),
             key: None,
+            geometry_dirty: false,
         }))
     }
 
@@ -345,15 +347,17 @@ impl WidgetBuilder<'_> {
 
     /// Stroke a segment with flat ends, centered on the given points.
     pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, paint: impl Into<Paint>) -> ShapeId {
-        if from == to || !from.is_finite() || !to.is_finite() || width <= 0. || !width.is_finite() {
-            return self.shape(Path::new(), paint);
+        let width = if width.is_finite() { width.max(0.) } else { 0. };
+        let shape = if from == to || !from.is_finite() || !to.is_finite() || width == 0. {
+            Shape::path(Path::new())
+        } else {
+            Shape::builder()
+                .begin(from.into())
+                .line_to(to.into())
+                .end()
+                .build()
         }
-        let shape = Shape::builder()
-            .begin(from.into())
-            .line_to(to.into())
-            .end()
-            .build()
-            .with_stroke(StrokeGeometryOptions::new(width));
+        .with_stroke(StrokeGeometryOptions::new(width));
         self.push_shape(shape, DrawMode::Stroke, paint)
     }
 
@@ -476,6 +480,27 @@ impl WidgetView<'_> {
             if caption.inherit(self.text_style_defaults) {
                 self.mark_dirty(id.slot);
             }
+        }
+        Ok(())
+    }
+
+    /// Replace the widget-local path, preserving paint, transform and any line stroke.
+    /// Layout and hit testing stay unchanged. An empty path clears the drawing.
+    pub fn set_shape(&mut self, ShapeId(id): ShapeId, path: Path) -> Result<(), SceneError> {
+        self.check_owner(id.owner)?;
+        if let Drawing::Shape {
+            shape,
+            geometry_dirty,
+            ..
+        } = &mut self.visual.parts[id.slot].drawing
+        {
+            let mut replacement = Shape::path(path);
+            if let Some(stroke) = shape.stroke() {
+                replacement = replacement.with_stroke(stroke.clone());
+            }
+            *shape = replacement;
+            *geometry_dirty = true;
+            self.mark_dirty(id.slot);
         }
         Ok(())
     }

@@ -1,7 +1,8 @@
 use bevy::prelude::{Handle, Vec2};
 use ultramicro::{
     Button, PartId, SceneError, ShapeId, TextId, Transform, UiScene, Widget, WidgetBuilder,
-    WidgetId, WidgetView, grafo::Color,
+    WidgetId, WidgetView,
+    grafo::{Color, lyon::path::Path},
 };
 
 #[derive(Default)]
@@ -54,6 +55,7 @@ fn transforming_parts_preserves_pointer_capture_children_and_layout() -> Result<
 
 struct CheckOwner {
     part: PartId,
+    shape: ShapeId,
     expected: SceneError,
 }
 
@@ -67,6 +69,7 @@ impl Widget for CheckOwner {
             view.set_transform(self.part, Transform::new()),
             Err(self.expected)
         );
+        assert_eq!(view.set_shape(self.shape, Path::new()), Err(self.expected));
     }
 }
 
@@ -75,12 +78,13 @@ fn shared_part_ids_keep_their_scene_and_widget_ownership() -> Result<(), SceneEr
     let mut scene = UiScene::new(Handle::default());
     let mut other = UiScene::new(Handle::default());
     let gauge = scene.add(scene.root(), Gauge::default())?;
-    let fill = PartId::from(scene.parts(gauge)?.fill);
+    let fill = scene.parts(gauge)?.fill;
     let caption = PartId::from(scene.parts(gauge)?.caption);
     scene.add(
         scene.root(),
         CheckOwner {
-            part: fill,
+            part: fill.into(),
+            shape: fill,
             expected: SceneError::WrongOwner,
         },
     )?;
@@ -88,6 +92,7 @@ fn shared_part_ids_keep_their_scene_and_widget_ownership() -> Result<(), SceneEr
         other.root(),
         CheckOwner {
             part: caption,
+            shape: fill,
             expected: SceneError::WrongScene,
         },
     )?;
@@ -96,6 +101,7 @@ fn shared_part_ids_keep_their_scene_and_widget_ownership() -> Result<(), SceneEr
         scene.root(),
         CheckOwner {
             part: caption,
+            shape: fill,
             expected: SceneError::WidgetRemoved,
         },
     )?;
