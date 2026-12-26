@@ -15,6 +15,10 @@ pub enum SceneError {
     WrongOwner,
     #[error("the ID does not match the widget or behavior")]
     InvalidComponent,
+    #[error("the target cannot receive focus")]
+    NotFocusable,
+    #[error("the entry target must be a descendant of this scope")]
+    OutsideScope,
     #[error("viewport dimensions must be finite and nonnegative")]
     InvalidViewportSize,
     #[error("widget position must be finite")]
@@ -82,7 +86,8 @@ impl UiScene {
         true
     }
 
-    fn cancel_inactive_press(&mut self) {
+    fn cancel_inactive_input(&mut self) {
+        self.clear_invalid_focus();
         if self.pressed.as_ref().is_some_and(|press| {
             let state = self.nodes[press.index].effective;
             !state.visible || !state.enabled
@@ -101,7 +106,7 @@ impl UiScene {
             node.visual.queue_update(index, &mut self.pending_updates);
             if self.propagate_state(index) {
                 self.refresh_hit(index);
-                self.cancel_inactive_press();
+                self.cancel_inactive_input();
             }
         }
         Ok(())
@@ -120,7 +125,7 @@ impl UiScene {
         self.hovered = self
             .hit
             .filter(|&index| self.nodes[index].effective.enabled);
-        self.cancel_inactive_press();
+        self.cancel_inactive_input();
 
         let mut next = Some(root);
         while let Some(index) = next {

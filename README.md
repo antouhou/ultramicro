@@ -29,6 +29,12 @@ fn setup(mut ui: WindowUi) -> Result {
 control consumes the left press and clears Bevy's `just_pressed(MouseButton::Left)`
 for gameplay. Disabled controls block presses without receiving input.
 
+Call `scene.focus(reset)?` to start navigation. Arrows, D-pad and left stick move focus.
+Enter, Space or South activate. Escape or East cancel. Read unhandled cancels with
+`scene.take_cancel()`. With custom Bevy features, enable `bevy_gilrs` for gamepads.
+Use `scene.set_automatic_navigation(false)` for manual `scene.navigate(action)` routing.
+See [navigation tests](tests/navigation.rs) for scopes, neighbors and slider controls.
+
 Query `(&mut UiScene, &Controls)` with `Changed<UiScene>` in `Update`.
 
 - `scene.get(controls.reset).error()?.clicked()` consumes pending clicks. Use `take_clicks()` for the count.
@@ -62,7 +68,7 @@ Implement [`Widget`](src/lib.rs) on your type. No registration required.
      Labels, buttons and `builder.text` also accept `style.text("Settings")` with `let style = TextStyle::new().font_size(24.);`.
      Use `.font("Arial, sans-serif")` or pass a Bevy font handle. Set inherited properties with `scene.set_default_text_style(card, &style)?`.
      Use `view.set_text_style(id, &style)?` to change one caption's overrides.
-3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes.
+3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes. For navigation, call `builder.enable_focus()`, handle `navigate` and style with `view.focused()`.
 4. In `sync`, check `view.enabled()` for styling and handle errors from part and child access.
    `view.set_transform(id, transform)` applies an `ultramicro::Transform` to a shape or text.
    Pivots are widget-local. `view.set_offset(id, position)` changes only the part's position.

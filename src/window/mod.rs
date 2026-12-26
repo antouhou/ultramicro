@@ -14,6 +14,9 @@ use bevy::{
     ui::{ComputedStackIndex, UiSystems},
     window::{PrimaryWindow, WindowEvent, WindowResized, WindowScaleFactorChanged},
 };
+use navigation::NavigationInput;
+
+mod navigation;
 
 #[derive(AsBindGroup, Asset, TypePath, Clone)]
 struct SceneTexture {
@@ -234,21 +237,28 @@ fn route_button(layers: &mut WindowLayers, pressed: bool) -> bool {
 
 fn route_input(
     mut events: MessageReader<WindowEvent>,
-    window: Single<Entity, With<PrimaryWindow>>,
+    primary: Single<(Entity, &Window), With<PrimaryWindow>>,
+    mut previous_focus: Local<Option<(Entity, bool)>>,
     mut layers: WindowLayers,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
+    mut navigation: NavigationInput,
 ) {
+    let (window, primary) = *primary;
+    // Winit has already written the final focus state for this batch.
+    let mut focused = previous_focus
+        .filter(|(id, _)| *id == window)
+        .map_or(primary.focused, |(_, focused)| focused);
     let mut captured_press = false;
     let mut events = events.read().peekable();
     while let Some(event) = events.next() {
         match event {
-            WindowEvent::CursorMoved(event) if event.window == *window => {
+            WindowEvent::CursorMoved(event) if event.window == window => {
                 route_pointer(&mut layers, PointerUpdate::Move(Some(event.position)));
             }
-            WindowEvent::CursorLeft(event) if event.window == *window => {
+            WindowEvent::CursorLeft(event) if event.window == window => {
                 route_pointer(&mut layers, PointerUpdate::Move(None));
             }
-            WindowEvent::WindowResized(event) if event.window == *window => {
+            WindowEvent::WindowResized(event) if event.window == window => {
                 for (_, mut scene, ..) in &mut layers {
                     scene.resize_window(Vec2::new(event.width, event.height));
                 }
@@ -256,7 +266,7 @@ fn route_input(
                 // OS scale changes emit a separate backend event before the scale event.
                 let update = if let Some(WindowEvent::WindowScaleFactorChanged(scale)) =
                     events.peek()
-                    && scale.window == *window
+                    && scale.window == window
                 {
                     let update = PointerUpdate::Scale(scale.scale_factor);
                     events.next();
@@ -266,7 +276,7 @@ fn route_input(
                 };
                 route_pointer(&mut layers, update);
             }
-            WindowEvent::WindowScaleFactorChanged(event) if event.window == *window => {
+            WindowEvent::WindowScaleFactorChanged(event) if event.window == window => {
                 for (_, mut scene, ..) in &mut layers {
                     let (scale, _) = scene.scaled_pointer(event.scale_factor);
                     if scale != scene.scale_factor {
@@ -276,7 +286,15 @@ fn route_input(
                 }
                 route_pointer(&mut layers, PointerUpdate::Scale(event.scale_factor));
             }
-            WindowEvent::WindowFocused(event) if event.window == *window && !event.focused => {
+            WindowEvent::KeyboardInput(event) if event.window == window && focused => {
+                navigation.keyboard(&mut layers, event);
+            }
+            WindowEvent::WindowFocused(event) if event.window == window => {
+                focused = event.focused;
+                if focused {
+                    continue;
+                }
+                navigation.stop_repeat();
                 for (_, mut scene, ..) in &mut layers {
                     if scene.pressed.is_some() {
                         scene.cancel_press();
@@ -284,7 +302,7 @@ fn route_input(
                 }
             }
             WindowEvent::MouseButtonInput(event) if event.button == MouseButton::Left => {
-                let primary = event.window == *window;
+                let primary = event.window == window;
                 if event.state.is_pressed() {
                     captured_press = primary && route_button(&mut layers, true);
                 } else if primary {
@@ -294,6 +312,8 @@ fn route_input(
             _ => {}
         }
     }
+    *previous_focus = Some((window, focused));
+    navigation.finish(&mut layers, focused);
     // ButtonInput is shared across windows. Only the last left press can start a drag.
     if captured_press {
         buttons.clear_just_pressed(MouseButton::Left);
@@ -317,21 +337,18 @@ type ChangedLayer = (
 );
 
 fn install_input(app: &mut App) {
-    app.add_systems(
-        PreUpdate,
-        route_input
-            .after(InputSystems)
-            .run_if(on_message::<WindowEvent>),
-    )
-    .add_systems(
-        PostUpdate,
-        refresh_hover
-            .after(UiSystems::Stack)
-            .after(UiSystems::Layout)
-            .after(VisibilitySystems::VisibilityPropagate)
-            .after(resize)
-            .run_if(any_match_filter::<ChangedLayer>.or_eager(any_component_removed::<UiScene>)),
-    );
+    app.add_systems(PreUpdate, route_input.after(InputSystems))
+        .add_systems(
+            PostUpdate,
+            refresh_hover
+                .after(UiSystems::Stack)
+                .after(UiSystems::Layout)
+                .after(VisibilitySystems::VisibilityPropagate)
+                .after(resize)
+                .run_if(
+                    any_match_filter::<ChangedLayer>.or_eager(any_component_removed::<UiScene>),
+                ),
+        );
 }
 
 fn resize(

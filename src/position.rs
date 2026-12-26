@@ -128,6 +128,9 @@ impl UiScene {
                 moved = true;
             }
         }
+        if moved {
+            self.clear_invalid_focus();
+        }
         Ok(moved)
     }
 
@@ -225,6 +228,7 @@ impl UiScene {
     }
 
     fn transforms_changed(&mut self, root: usize) {
+        self.clear_invalid_focus();
         self.queue_transforms(root);
         self.refresh_hit(root);
         self.cancel_unprojectable_press(root);

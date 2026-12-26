@@ -1,4 +1,4 @@
-use crate::{Widget, WidgetBuilder, WidgetView};
+use crate::{NavigationAction, Widget, WidgetBuilder, WidgetView};
 use bevy::prelude::{Rect, Vec2};
 use std::{any::Any, mem};
 
@@ -13,6 +13,15 @@ pub enum PointerEvent {
 
 /// Attach reusable input logic to a widget or delegate to it internally.
 pub trait Behavior: Any + Send + Sync {
+    /// Whether mounting this behavior makes its widget focusable.
+    fn focusable(&self) -> bool {
+        false
+    }
+    fn focus_changed(&mut self, _focused: bool) {}
+    fn navigate(&mut self, _action: NavigationAction) -> bool {
+        false
+    }
+
     fn press(&mut self, _position: Vec2, _bounds: Rect) {}
     fn drag(&mut self, _position: Vec2, _bounds: Rect) -> bool {
         false
@@ -28,6 +37,17 @@ impl<B: Behavior> Widget for B {
 
     fn build(&self, builder: &mut WidgetBuilder<'_>) {
         builder.enable_input();
+        if self.focusable() {
+            builder.enable_focus();
+        }
+    }
+
+    fn focus_changed(&mut self, focused: bool) {
+        Behavior::focus_changed(self, focused);
+    }
+
+    fn navigate(&mut self, action: NavigationAction) -> bool {
+        Behavior::navigate(self, action)
     }
 
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {
@@ -67,6 +87,18 @@ impl Clickable {
 }
 
 impl Behavior for Clickable {
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn navigate(&mut self, action: NavigationAction) -> bool {
+        if action != NavigationAction::Activate {
+            return false;
+        }
+        self.release(true);
+        true
+    }
+
     fn release(&mut self, clicked: bool) {
         if clicked {
             self.pending_clicks = self.pending_clicks.saturating_add(1);

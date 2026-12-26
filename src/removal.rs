@@ -17,6 +17,12 @@ impl UiScene {
     pub fn remove(&mut self, id: impl Into<NodeId>) -> Result<(), SceneError> {
         let root = self.widget_index(id.into())?;
         if self
+            .focused
+            .is_some_and(|index| self.in_subtree(root, index))
+        {
+            self.clear_focus();
+        }
+        if self
             .pressed
             .as_ref()
             .is_some_and(|press| self.in_subtree(root, press.index))

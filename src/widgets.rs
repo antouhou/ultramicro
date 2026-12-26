@@ -1,9 +1,13 @@
 use crate::{
-    Clickable, HorizontalDrag, PointerEvent, SceneError, ShapeId, StyledText, TextId, TextStyle,
-    Widget, WidgetBuilder, WidgetLayout, WidgetView,
+    Clickable, Direction, HorizontalDrag, NavigationAction, PointerEvent, SceneError, ShapeId,
+    StyledText, TextId, TextStyle, Widget, WidgetBuilder, WidgetLayout, WidgetView,
 };
 use bevy::prelude::{Rect, Vec2, error};
 use grafo::{Color, lyon::path::Path};
+
+fn focus_color() -> Color {
+    Color::rgb(33, 158, 172)
+}
 
 pub(crate) fn report_sync_error(error: SceneError) {
     error!("Failed to update widget part: {error}");
@@ -19,12 +23,24 @@ impl Card {
 }
 
 impl Widget for Card {
-    type Parts = ();
+    type Parts = ShapeId;
 
-    fn build(&self, builder: &mut WidgetBuilder<'_>) {
+    fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         let bounds = builder.bounds();
         builder.set_hit_path(super::rounded_rect(bounds, 12.));
-        builder.rounded_rect(bounds, 12., Color::rgb(42, 36, 61));
+        builder.rounded_rect(bounds, 12., Color::rgb(42, 36, 61))
+    }
+
+    fn sync(&self, background: &ShapeId, view: &mut WidgetView<'_>) {
+        view.set_color(
+            *background,
+            if view.focused() {
+                focus_color()
+            } else {
+                Color::rgb(42, 36, 61)
+            },
+        )
+        .unwrap_or_else(report_sync_error);
     }
 }
 
@@ -123,6 +139,7 @@ impl Widget for Button {
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         let bounds = builder.bounds();
         builder.enable_input();
+        builder.enable_focus();
         let color = Color::rgb(86, 42, 151);
         let background = if let Some(path) = &self.path {
             builder.set_hit_path(path.clone());
@@ -140,7 +157,9 @@ impl Widget for Button {
     fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) {
         view.set_color(
             parts.background,
-            if view.hovered() {
+            if view.focused() {
+                focus_color()
+            } else if view.hovered() {
                 Color::rgb(145, 78, 232)
             } else {
                 Color::rgb(86, 42, 151)
@@ -153,6 +172,10 @@ impl Widget for Button {
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {
         self.click.input(event, bounds)
     }
+
+    fn navigate(&mut self, action: NavigationAction) -> bool {
+        self.click.navigate(action)
+    }
 }
 
 pub struct SliderParts {
@@ -160,7 +183,17 @@ pub struct SliderParts {
     thumb: ShapeId,
 }
 
+#[derive(PartialEq)]
+enum Adjustment {
+    Idle,
+    Automatic,
+    Activated,
+}
+
 pub struct Slider {
+    step: f32,
+    require_activation: bool,
+    adjustment: Adjustment,
     drag: HorizontalDrag,
 }
 
@@ -168,8 +201,25 @@ impl Slider {
     /// Start at zero clamped to an increasing range with a finite span.
     pub fn new(min: f32, max: f32) -> Self {
         Self {
+            step: (max - min) / 100.,
+            require_activation: false,
+            adjustment: Adjustment::Idle,
             drag: HorizontalDrag::new(min, max),
         }
+    }
+
+    /// Set a positive finite navigation step. Defaults to one percent of the range.
+    pub fn step(mut self, step: f32) -> Self {
+        if step.is_finite() && step > 0. {
+            self.step = step;
+        }
+        self
+    }
+
+    /// Wait for Activate before left and right adjust the value.
+    pub fn require_activation(mut self) -> Self {
+        self.require_activation = true;
+        self
     }
 
     pub fn value(&self) -> f32 {
@@ -192,6 +242,10 @@ impl Widget for Slider {
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts {
         let bounds = builder.bounds();
         builder.enable_input();
+        builder.enable_focus();
+        if !self.require_activation {
+            builder.require_fresh_horizontal_press();
+        }
         builder.set_hit_path(super::rounded_rect(bounds, 10.));
         let track =
             builder.rounded_rect(Self::track_bounds(bounds), 2.5, Color::rgb(180, 144, 239));
@@ -201,6 +255,13 @@ impl Widget for Slider {
 
     fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) {
         let track = Self::track_bounds(view.bounds());
+        let thumb = if self.adjustment == Adjustment::Idle {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(255, 198, 72)
+        };
+        view.set_color(parts.thumb, thumb)
+            .unwrap_or_else(report_sync_error);
         view.set_offset(
             parts.thumb,
             Vec2::new(
@@ -211,7 +272,9 @@ impl Widget for Slider {
         .unwrap_or_else(report_sync_error);
         view.set_color(
             parts.track,
-            if view.hovered() {
+            if view.focused() {
+                focus_color()
+            } else if view.hovered() {
                 Color::rgb(222, 199, 255)
             } else {
                 Color::rgb(180, 144, 239)
@@ -222,5 +285,40 @@ impl Widget for Slider {
 
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {
         self.drag.input(event, Self::track_bounds(bounds))
+    }
+
+    fn focus_changed(&mut self, focused: bool) {
+        self.adjustment = if focused && !self.require_activation {
+            Adjustment::Automatic
+        } else {
+            Adjustment::Idle
+        };
+    }
+
+    fn navigate(&mut self, action: NavigationAction) -> bool {
+        match action {
+            NavigationAction::Activate => {
+                self.adjustment = if self.adjustment == Adjustment::Idle {
+                    Adjustment::Activated
+                } else {
+                    Adjustment::Idle
+                };
+            }
+            NavigationAction::Cancel if self.adjustment == Adjustment::Activated => {
+                self.adjustment = Adjustment::Idle;
+            }
+            NavigationAction::Move(direction @ (Direction::Left | Direction::Right))
+                if self.adjustment != Adjustment::Idle =>
+            {
+                let step = if direction == Direction::Right {
+                    self.step
+                } else {
+                    -self.step
+                };
+                self.set_value(self.value() + step);
+            }
+            _ => return false,
+        }
+        true
     }
 }

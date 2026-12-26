@@ -1,7 +1,7 @@
 use crate::{
-    Anchor, ContainerLayout, NodeId, Padding, Paint, Placed, PointerEvent, SceneError, StyledText,
-    TextStyle, Transform, UiId, UiMut, UiScene, Widget, WidgetId, WidgetNode, position,
-    storage::NodeSlice, text::ResolvedTextStyle,
+    Anchor, ContainerLayout, NavigationAction, NodeId, Padding, Paint, Placed, PointerEvent,
+    SceneError, StyledText, TextStyle, Transform, UiId, UiMut, UiScene, Widget, WidgetId,
+    WidgetNode, position, storage::NodeSlice, text::ResolvedTextStyle,
 };
 use bevy::prelude::{Rect, Vec2};
 use grafo::{
@@ -274,6 +274,15 @@ impl WidgetBuilder<'_> {
         self.scene.nodes[self.node.index].visual.accepts_input = true;
     }
 
+    /// Receive navigation focus independently of pointer gestures.
+    pub fn enable_focus(&mut self) {
+        self.scene.nodes[self.node.index].focusable = true;
+    }
+
+    pub(super) fn require_fresh_horizontal_press(&mut self) {
+        self.scene.nodes[self.node.index].fresh_horizontal_press = true;
+    }
+
     fn push(&mut self, drawing: Drawing) -> PartId {
         let parts = &mut self.scene.nodes[self.node.index].visual.parts;
         let slot = parts.len();
@@ -382,6 +391,7 @@ pub struct WidgetView<'a> {
     following_nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
+    focused: Option<usize>,
     enabled: bool,
 }
 
@@ -393,6 +403,10 @@ impl WidgetView<'_> {
     /// Whether this widget and its ancestors are enabled.
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused == Some(self.node.index)
     }
 
     pub fn hovered(&self) -> bool {
@@ -409,6 +423,7 @@ impl WidgetView<'_> {
             self.following_nodes.borrow(),
             self.pending_updates,
             self.hovered,
+            self.focused,
             id,
         )
     }
@@ -544,12 +559,22 @@ pub(super) struct MountedWidget<W: Widget> {
 // A node can store different widget types, each paired with its own parts.
 pub(super) trait ErasedWidget: Any + Send + Sync {
     fn sync(&self, view: &mut WidgetView<'_>);
+    fn focus_changed(&mut self, focused: bool);
+    fn navigate(&mut self, action: NavigationAction) -> bool;
     fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool;
 }
 
 impl<W: Widget> ErasedWidget for MountedWidget<W> {
     fn sync(&self, view: &mut WidgetView<'_>) {
         self.widget.sync(&self.parts, view);
+    }
+
+    fn focus_changed(&mut self, focused: bool) {
+        self.widget.focus_changed(focused);
+    }
+
+    fn navigate(&mut self, action: NavigationAction) -> bool {
+        self.widget.navigate(action)
     }
 
     fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool {
@@ -563,6 +588,7 @@ pub(super) fn borrow_node<'a>(
     nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
+    focused: Option<usize>,
     node: NodeId,
 ) -> (&'a mut [Box<dyn ErasedWidget>], WidgetView<'a>) {
     let (current, following_nodes) = nodes.split(node.index);
@@ -576,6 +602,7 @@ pub(super) fn borrow_node<'a>(
             following_nodes,
             pending_updates,
             hovered,
+            focused,
         },
     )
 }
@@ -584,9 +611,10 @@ pub(super) fn borrow_component<'a, T: Widget, K>(
     nodes: NodeSlice<'a>,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
+    focused: Option<usize>,
     id: UiId<T, K>,
 ) -> Result<UiMut<'a, T>, SceneError> {
-    let (components, view) = borrow_node(nodes, pending_updates, hovered, id.node);
+    let (components, view) = borrow_node(nodes, pending_updates, hovered, focused, id.node);
     let mounted = components
         .get_mut(id.slot)
         .and_then(|component| (component.as_mut() as &mut dyn Any).downcast_mut())

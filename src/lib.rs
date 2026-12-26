@@ -19,6 +19,10 @@ pub use grafo::{
     TextureSampling,
 };
 use grafo::{Scene, SceneContext, SceneCreationError, WgpuBackendError, WgpuRenderTarget};
+use navigation::Scope;
+pub use navigation::{
+    Direction, EdgeAction, NavigationAction, NavigationScope, ScopeEntry, Traversal,
+};
 pub use paint::{Paint, Texture};
 pub use placement::{Align, Anchor, Padding, Placed};
 use removal::RemovedVisuals;
@@ -42,6 +46,7 @@ pub use window::WindowUi;
 
 mod behavior;
 mod containers;
+mod navigation;
 mod paint;
 mod placement;
 mod position;
@@ -136,6 +141,14 @@ pub trait Widget: Any + Send + Sync {
     /// Update the parts after construction, input, hover changes or mutation.
     fn sync(&self, _parts: &Self::Parts, _view: &mut WidgetView<'_>) {}
 
+    /// Called when this widget gains or loses navigation focus.
+    fn focus_changed(&mut self, _focused: bool) {}
+
+    /// Return true to consume the action, even if the value stayed the same.
+    fn navigate(&mut self, _action: NavigationAction) -> bool {
+        false
+    }
+
     /// Return true to consume a drag and suppress the subsequent click.
     fn input(&mut self, _event: PointerEvent, _bounds: Rect) -> bool {
         false
@@ -190,6 +203,10 @@ struct WidgetNode {
     text_style_defaults: TextStyleDefaults,
     local: InternalWidgetState,
     effective: InternalWidgetState,
+    focusable: bool,
+    fresh_horizontal_press: bool,
+    neighbors: Option<Box<[Option<usize>; 4]>>,
+    scope: Option<Box<Scope>>,
     visual: Visual,
     components: Vec<Box<dyn ErasedWidget>>,
 }
@@ -210,6 +227,10 @@ impl WidgetNode {
             effective: InternalWidgetState::default(),
             text_style_defaults,
             visual: Visual::new(Vec2::ZERO, Vec2::ZERO),
+            focusable: false,
+            fresh_horizontal_press: false,
+            neighbors: None,
+            scope: None,
             components: Vec::new(),
         }
     }
@@ -252,6 +273,10 @@ impl WidgetNode {
             effective: container.effective,
             text_style_defaults: container.text_style_defaults.child(),
             visual,
+            focusable: false,
+            fresh_horizontal_press: false,
+            neighbors: None,
+            scope: None,
             components: Vec::new(),
         };
         (child, placement)
@@ -302,6 +327,9 @@ pub struct UiScene {
     hit: Option<usize>,
     hovered: Option<usize>,
     pressed: Option<PointerCapture>,
+    focused: Option<usize>,
+    pending_cancel: bool,
+    automatic_navigation: bool,
 }
 
 impl UiScene {
@@ -320,6 +348,9 @@ impl UiScene {
             hit: None,
             hovered: None,
             pressed: None,
+            focused: None,
+            pending_cancel: false,
+            automatic_navigation: true,
         }
     }
 
@@ -392,16 +423,20 @@ impl UiScene {
         Ok(id)
     }
 
-    /// Share pointer input with the widget and its existing behaviors.
+    /// Share input with the widget and its existing behaviors.
     ///
     /// Returns an error without changing the scene for a foreign ID, a removed widget or the scene root.
     pub fn attach<B: Behavior>(
         &mut self,
         widget: impl Into<NodeId>,
-        behavior: B,
+        mut behavior: B,
     ) -> Result<BehaviorId<B>, SceneError> {
         let node = widget.into();
         self.widget_index(node)?;
+        self.nodes[node.index].focusable |= behavior.focusable();
+        if self.focused == Some(node.index) {
+            Behavior::focus_changed(&mut behavior, true);
+        }
         let id = self.mount(node, behavior, ());
         self.sync(node.index, id.slot);
         self.consider_hover(node.index);
@@ -426,6 +461,7 @@ impl UiScene {
             self.nodes.borrow(),
             &mut self.pending_updates,
             self.hovered,
+            self.focused,
             id,
         )
     }
@@ -452,14 +488,19 @@ impl UiScene {
         Ok(self.hovered == Some(self.widget_index(id.into())?))
     }
 
-    fn sync(&mut self, index: usize, slot: usize) {
+    fn components_mut(&mut self, index: usize) -> (&mut [Box<dyn ErasedWidget>], WidgetView<'_>) {
         let node = self.node_id(index);
-        let (components, mut view) = view::borrow_node(
+        view::borrow_node(
             self.nodes.borrow(),
             &mut self.pending_updates,
             self.hovered,
+            self.focused,
             node,
-        );
+        )
+    }
+
+    fn sync(&mut self, index: usize, slot: usize) {
+        let (components, mut view) = self.components_mut(index);
         components[slot].sync(&mut view);
     }
 
@@ -588,13 +629,7 @@ impl UiScene {
     }
 
     fn dispatch(&mut self, press: &PointerCapture, event: PointerEvent) -> bool {
-        let node = self.node_id(press.index);
-        let (components, mut view) = view::borrow_node(
-            self.nodes.borrow(),
-            &mut self.pending_updates,
-            self.hovered,
-            node,
-        );
+        let (components, mut view) = self.components_mut(press.index);
         let mut consumed_drag = false;
         for component in &mut components[..press.component_count] {
             consumed_drag |= component.dispatch(event, &mut view);

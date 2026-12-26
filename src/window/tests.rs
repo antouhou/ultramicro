@@ -7,6 +7,8 @@ use bevy::{
     window::{WindowEvent, WindowFocused},
 };
 
+mod navigation;
+
 #[derive(Component)]
 struct Controls {
     left: WidgetId<Button>,
