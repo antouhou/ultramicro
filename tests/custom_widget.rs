@@ -1,4 +1,4 @@
-use bevy::prelude::{Handle, error};
+use bevy::prelude::Handle;
 use std::mem;
 use ultramicro::{
     Card, Label, SceneError, Slider, UiScene, Widget, WidgetBuilder, WidgetId, WidgetView,
@@ -21,11 +21,9 @@ impl Widget for HealthBar {
         builder.add(Label::new(""))
     }
 
-    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) {
-        match view.get(*caption) {
-            Ok(mut label) => label.set_text(&self.health.to_string()),
-            Err(error) => error!("Cannot update health caption: {error}"),
-        }
+    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.get(*caption)?.set_text(&self.health.to_string());
+        Ok(())
     }
 }
 

@@ -234,7 +234,7 @@ impl Widget for HoverLabel {
         builder.text(builder.bounds(), "")
     }
 
-    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, caption: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         let text = if !view.enabled() {
             "Disabled"
         } else if view.hovered() {
@@ -242,7 +242,7 @@ impl Widget for HoverLabel {
         } else {
             "Outside"
         };
-        view.set_text(*caption, text).unwrap();
+        view.set_text(*caption, text)
     }
 }
 

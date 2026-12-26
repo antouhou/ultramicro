@@ -1,4 +1,4 @@
-use crate::{NodeId, SceneError, UiScene, view::Drawing};
+use crate::{AnimationOwner, NodeId, SceneError, UiScene, view::Drawing};
 
 #[derive(Default)]
 pub(super) struct RemovedVisuals {
@@ -54,6 +54,12 @@ impl UiScene {
         let mut index = self.last_descendant(root);
         loop {
             let removed = self.nodes.take(index);
+            for component_slot in 0..removed.components.len() {
+                self.animations.remove(AnimationOwner {
+                    node_index: index,
+                    component_slot,
+                });
+            }
             for part in removed.visual.parts {
                 match part.drawing {
                     Drawing::Shape { key: Some(key), .. } => self.removed_visuals.shapes.push(key),

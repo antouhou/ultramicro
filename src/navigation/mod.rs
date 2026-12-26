@@ -1,4 +1,4 @@
-use crate::{NodeId, SceneError, UiScene, WidgetNode};
+use crate::{NodeId, SceneError, UiScene, WidgetNode, view};
 use bevy::prelude::{Rect, Vec2};
 pub(super) use scope::Scope;
 pub use scope::{EdgeAction, NavigationScope, ScopeEntry, Traversal};
@@ -83,12 +83,12 @@ impl UiScene {
         let target = self
             .focus_target(index, None)
             .ok_or(SceneError::NotFocusable)?;
-        self.change_focus(Some(target));
-        Ok(())
+        self.change_focus(Some(target))
     }
 
     pub fn clear_focus(&mut self) {
-        self.change_focus(None);
+        self.change_focus(None)
+            .unwrap_or_else(view::report_sync_error);
     }
 
     pub(super) fn clear_invalid_focus(&mut self) {
@@ -100,21 +100,23 @@ impl UiScene {
         }
     }
 
-    fn change_focus(&mut self, next: Option<usize>) {
+    fn change_focus(&mut self, next: Option<usize>) -> Result<(), SceneError> {
         if self.focused == next {
-            return;
+            return Ok(());
         }
         let previous = mem::replace(&mut self.focused, next);
         if let Some(index) = next {
             self.remember_focus(index);
         }
+        let mut result = Ok(());
         for index in [previous, next].into_iter().flatten() {
             let (components, mut view) = self.components_mut(index);
             for component in components {
                 component.focus_changed(view.focused());
-                component.sync(&mut view);
+                view::collect_sync_error(&mut result, component.sync(&mut view));
             }
         }
+        result
     }
 
     /// Deliver one action and report whether the scene consumed it.
@@ -125,7 +127,9 @@ impl UiScene {
         let (components, mut view) = self.components_mut(index);
         for component in components {
             let consumed = component.navigate(action);
-            component.sync(&mut view);
+            component
+                .sync(&mut view)
+                .unwrap_or_else(view::report_sync_error);
             if consumed {
                 return true;
             }

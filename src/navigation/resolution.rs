@@ -2,7 +2,7 @@ use super::{
     Direction, EdgeAction, ScopeEntry, Traversal,
     spatial::{Candidate, Search},
 };
-use crate::UiScene;
+use crate::{UiScene, view};
 
 struct ScopeSearch {
     root: usize,
@@ -201,13 +201,15 @@ impl UiScene {
             && source != target
             && self.can_leave(scope, direction, target)
         {
-            self.change_focus(Some(target));
+            self.change_focus(Some(target))
+                .unwrap_or_else(view::report_sync_error);
             return true;
         }
         let mut excluded = None;
         loop {
             if let Some(target) = self.search_scope(scope, search, excluded, false) {
-                self.change_focus(Some(target));
+                self.change_focus(Some(target))
+                    .unwrap_or_else(view::report_sync_error);
                 return true;
             }
             match self.edge_action(scope, direction) {
@@ -221,7 +223,8 @@ impl UiScene {
                 }
                 EdgeAction::Wrap => {
                     if let Some(target) = self.search_scope(scope, search.wrapped(), None, false) {
-                        self.change_focus(Some(target));
+                        self.change_focus(Some(target))
+                            .unwrap_or_else(view::report_sync_error);
                     }
                     return true;
                 }
@@ -233,7 +236,8 @@ impl UiScene {
                     // still decides whether focus can leave it.
                     let parent = self.scope_of(self.nodes[scope].parent);
                     if self.can_leave(parent, direction, target) {
-                        self.change_focus(Some(target));
+                        self.change_focus(Some(target))
+                            .unwrap_or_else(view::report_sync_error);
                         return true;
                     }
                 }

@@ -2,15 +2,11 @@ use crate::{
     Clickable, Direction, HorizontalDrag, NavigationAction, PointerEvent, SceneError, ShapeId,
     StyledText, TextId, TextStyle, Widget, WidgetBuilder, WidgetLayout, WidgetView,
 };
-use bevy::prelude::{Rect, Vec2, error};
+use bevy::prelude::{Rect, Vec2};
 use grafo::{Color, lyon::path::Path};
 
 fn focus_color() -> Color {
     Color::rgb(33, 158, 172)
-}
-
-pub(crate) fn report_sync_error(error: SceneError) {
-    error!("Failed to update widget part: {error}");
 }
 
 #[derive(Default)]
@@ -31,7 +27,7 @@ impl Widget for Card {
         builder.rounded_rect(bounds, 12., Color::rgb(42, 36, 61))
     }
 
-    fn sync(&self, background: &ShapeId, view: &mut WidgetView<'_>) {
+    fn sync(&self, background: &ShapeId, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         view.set_color(
             *background,
             if view.focused() {
@@ -40,7 +36,6 @@ impl Widget for Card {
                 Color::rgb(42, 36, 61)
             },
         )
-        .unwrap_or_else(report_sync_error);
     }
 }
 
@@ -77,10 +72,9 @@ impl Widget for Label {
         builder.text(builder.bounds(), self.caption.clone())
     }
 
-    fn sync(&self, id: &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_text(*id, self.text())
-            .and_then(|()| view.set_text_style(*id, &self.caption.style))
-            .unwrap_or_else(report_sync_error);
+    fn sync(&self, id: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.set_text(*id, self.text())?;
+        view.set_text_style(*id, &self.caption.style)
     }
 }
 
@@ -154,7 +148,7 @@ impl Widget for Button {
         }
     }
 
-    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         view.set_color(
             parts.background,
             if view.focused() {
@@ -164,9 +158,8 @@ impl Widget for Button {
             } else {
                 Color::rgb(86, 42, 151)
             },
-        )
-        .unwrap_or_else(report_sync_error);
-        self.caption.sync(&parts.caption, view);
+        )?;
+        self.caption.sync(&parts.caption, view)
     }
 
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {
@@ -253,23 +246,21 @@ impl Widget for Slider {
         SliderParts { track, thumb }
     }
 
-    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         let track = Self::track_bounds(view.bounds());
         let thumb = if self.adjustment == Adjustment::Idle {
             Color::rgb(255, 255, 255)
         } else {
             Color::rgb(255, 198, 72)
         };
-        view.set_color(parts.thumb, thumb)
-            .unwrap_or_else(report_sync_error);
+        view.set_color(parts.thumb, thumb)?;
         view.set_offset(
             parts.thumb,
             Vec2::new(
                 track.min.x + self.drag.fraction() * track.width(),
                 track.center().y,
             ),
-        )
-        .unwrap_or_else(report_sync_error);
+        )?;
         view.set_color(
             parts.track,
             if view.focused() {
@@ -280,7 +271,6 @@ impl Widget for Slider {
                 Color::rgb(180, 144, 239)
             },
         )
-        .unwrap_or_else(report_sync_error);
     }
 
     fn input(&mut self, event: PointerEvent, bounds: Rect) -> bool {

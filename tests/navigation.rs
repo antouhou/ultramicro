@@ -21,8 +21,9 @@ impl Widget for FocusOnly {
         builder.enable_focus();
     }
 
-    fn sync(&self, _: &(), view: &mut WidgetView<'_>) {
+    fn sync(&self, _: &(), view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         assert_eq!(view.focused(), self.focused);
+        Ok(())
     }
 
     fn focus_changed(&mut self, focused: bool) {

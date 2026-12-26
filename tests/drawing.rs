@@ -29,11 +29,9 @@ impl Widget for Gauge {
         }
     }
 
-    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_transform(parts.fill, Transform::scale(self.fraction, 1.))
-            .unwrap();
+    fn sync(&self, parts: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.set_transform(parts.fill, Transform::scale(self.fraction, 1.))?;
         view.set_transform(parts.caption, Transform::rotate_y_deg(40.))
-            .unwrap();
     }
 }
 
@@ -64,12 +62,13 @@ impl Widget for CheckOwner {
 
     fn build(&self, _: &mut WidgetBuilder<'_>) {}
 
-    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         assert_eq!(
             view.set_transform(self.part, Transform::new()),
             Err(self.expected)
         );
         assert_eq!(view.set_shape(self.shape, Path::new()), Err(self.expected));
+        Ok(())
     }
 }
 

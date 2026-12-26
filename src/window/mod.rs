@@ -1,4 +1,4 @@
-use crate::UiScene;
+use crate::{UiScene, animation};
 use bevy::{
     asset::embedded_asset,
     camera::visibility::VisibilitySystems,
@@ -337,7 +337,8 @@ type ChangedLayer = (
 );
 
 fn install_input(app: &mut App) {
-    app.add_systems(PreUpdate, route_input.after(InputSystems))
+    app.add_systems(PreUpdate, animation::advance.before(route_input))
+        .add_systems(PreUpdate, route_input.after(InputSystems))
         .add_systems(
             PostUpdate,
             refresh_hover

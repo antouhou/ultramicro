@@ -1,4 +1,4 @@
-use crate::{NodeId, UiScene};
+use crate::{NodeId, UiScene, view};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
@@ -25,6 +25,16 @@ pub enum SceneError {
     InvalidPosition,
     #[error("transform must be finite")]
     InvalidTransform,
+    #[error("animation target must be finite")]
+    InvalidAnimationTarget,
+    #[error(
+        "duration and delay must be nonnegative and representable, with a positive duration for repeats"
+    )]
+    InvalidAnimationTime,
+    #[error("the widget did not request this animation")]
+    UnknownAnimation,
+    #[error("another component on the widget already uses this animation key")]
+    AnimationKeyInUse,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,17 +137,18 @@ impl UiScene {
             .filter(|&index| self.nodes[index].effective.enabled);
         self.cancel_inactive_input();
 
+        let mut result = Ok(());
         let mut next = Some(root);
         while let Some(index) = next {
             // Locally disabled descendants and their children did not change.
             let changed = index == root || self.nodes[index].local.enabled;
             if changed {
                 for slot in 0..self.nodes[index].components.len() {
-                    self.sync(index, slot);
+                    view::collect_sync_error(&mut result, self.sync(index, slot));
                 }
             }
             next = self.next_in_subtree(root, index, changed);
         }
-        Ok(())
+        result
     }
 }

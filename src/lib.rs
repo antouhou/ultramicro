@@ -1,3 +1,5 @@
+pub use animation::{Animation, Curve, Ease};
+use animation::{AnimationOwner, Animations};
 pub use behavior::{Behavior, Clickable, HorizontalDrag, PointerEvent};
 use bevy::{
     asset::uuid::Uuid,
@@ -44,6 +46,7 @@ pub use view::{PartId, ShapeId, TextId, WidgetBuilder, WidgetLayout, WidgetView}
 pub use widgets::{Button, Card, Label, Slider};
 pub use window::WindowUi;
 
+mod animation;
 mod behavior;
 mod containers;
 mod navigation;
@@ -138,8 +141,11 @@ pub trait Widget: Any + Send + Sync {
     /// Create visuals and children once and return the parts needed for updates.
     fn build(&self, builder: &mut WidgetBuilder<'_>) -> Self::Parts;
 
-    /// Update the parts after construction, input, hover changes or mutation.
-    fn sync(&self, _parts: &Self::Parts, _view: &mut WidgetView<'_>) {}
+    /// Update the parts after construction, input, hover changes, animation or mutation.
+    /// Automatic callbacks and dropped mutable borrows log synchronization errors.
+    fn sync(&self, _parts: &Self::Parts, _view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        Ok(())
+    }
 
     /// Called when this widget gains or loses navigation focus.
     fn focus_changed(&mut self, _focused: bool) {}
@@ -318,6 +324,7 @@ pub struct UiScene {
     target: Handle<Image>,
     scale_factor: f64,
     nodes: WidgetNodes,
+    animations: Animations,
     removed_visuals: RemovedVisuals,
     output: Option<SceneOutput>,
     attachment_failed: bool,
@@ -339,6 +346,7 @@ impl UiScene {
             target,
             scale_factor: 1.,
             nodes: WidgetNodes::new(),
+            animations: Animations::default(),
             removed_visuals: RemovedVisuals::default(),
             output: None,
             attachment_failed: false,
@@ -415,9 +423,20 @@ impl UiScene {
                 return Err(error);
             }
         }
+        for index in (first..end).rev() {
+            if let Err(error) = self.sync(index, 0) {
+                for node_index in first..end {
+                    self.animations.remove(AnimationOwner {
+                        node_index,
+                        component_slot: 0,
+                    });
+                }
+                self.nodes.discard_from(first);
+                return Err(error);
+            }
+        }
         self.link_child(id.node, placement);
         for index in (first..end).rev() {
-            self.sync(index, 0);
             self.consider_hover(index);
         }
         Ok(id)
@@ -433,12 +452,20 @@ impl UiScene {
     ) -> Result<BehaviorId<B>, SceneError> {
         let node = widget.into();
         self.widget_index(node)?;
-        self.nodes[node.index].focusable |= behavior.focusable();
+        let focusable = behavior.focusable();
         if self.focused == Some(node.index) {
             Behavior::focus_changed(&mut behavior, true);
         }
         let id = self.mount(node, behavior, ());
-        self.sync(node.index, id.slot);
+        if let Err(error) = self.sync(node.index, id.slot) {
+            self.nodes[node.index].components.pop();
+            self.animations.remove(AnimationOwner {
+                node_index: node.index,
+                component_slot: id.slot,
+            });
+            return Err(error);
+        }
+        self.nodes[node.index].focusable |= focusable;
         self.consider_hover(node.index);
         Ok(id)
     }
@@ -446,7 +473,11 @@ impl UiScene {
     fn mount<W: Widget, K>(&mut self, node: NodeId, widget: W, parts: W::Parts) -> UiId<W, K> {
         let components = &mut self.nodes[node.index].components;
         let slot = components.len();
-        components.push(Box::new(MountedWidget { widget, parts }));
+        components.push(Box::new(MountedWidget {
+            widget,
+            parts,
+            slot,
+        }));
         UiId {
             node,
             slot,
@@ -459,6 +490,7 @@ impl UiScene {
         self.index(id.node)?;
         view::borrow_component(
             self.nodes.borrow(),
+            &mut self.animations,
             &mut self.pending_updates,
             self.hovered,
             self.focused,
@@ -492,6 +524,7 @@ impl UiScene {
         let node = self.node_id(index);
         view::borrow_node(
             self.nodes.borrow(),
+            &mut self.animations,
             &mut self.pending_updates,
             self.hovered,
             self.focused,
@@ -499,9 +532,9 @@ impl UiScene {
         )
     }
 
-    fn sync(&mut self, index: usize, slot: usize) {
+    fn sync(&mut self, index: usize, slot: usize) -> Result<(), SceneError> {
         let (components, mut view) = self.components_mut(index);
-        components[slot].sync(&mut view);
+        components[slot].sync(&mut view)
     }
 
     fn ancestor_at_depth(&self, mut index: usize, depth: usize) -> usize {
@@ -622,7 +655,8 @@ impl UiScene {
         self.hovered = hovered;
         for index in [previous, hovered].into_iter().flatten() {
             for slot in 0..self.nodes[index].components.len() {
-                self.sync(index, slot);
+                self.sync(index, slot)
+                    .unwrap_or_else(view::report_sync_error);
             }
         }
         true
@@ -721,8 +755,10 @@ impl<T: Widget> DerefMut for UiMut<'_, T> {
 }
 impl<T: Widget> Drop for UiMut<'_, T> {
     fn drop(&mut self) {
-        if self.needs_sync {
-            self.mounted.sync(&mut self.view);
+        if self.needs_sync && !self.view.has_pending_sync(self.mounted.slot) {
+            self.mounted
+                .sync(&mut self.view)
+                .unwrap_or_else(view::report_sync_error);
         }
     }
 }

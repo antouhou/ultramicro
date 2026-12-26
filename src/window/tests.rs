@@ -7,6 +7,7 @@ use bevy::{
     window::{WindowEvent, WindowFocused},
 };
 
+mod animation;
 mod navigation;
 
 #[derive(Component)]
@@ -153,6 +154,7 @@ fn input_app() -> (App, Entity) {
         .init_resource::<ButtonInput<MouseButton>>()
         .add_message::<WindowEvent>()
         .add_systems(Startup, spawn_controls);
+    app.init_resource::<Time<Real>>();
     super::install_input(&mut app);
     let window = app
         .world_mut()

@@ -1,6 +1,6 @@
 use crate::{
-    BlendMode, Fill, Gradient, ImageFit, ShapeId, TextureMipmapMode, TextureSampling, Widget,
-    WidgetBuilder, WidgetView, widgets,
+    BlendMode, Fill, Gradient, ImageFit, SceneError, ShapeId, TextureMipmapMode, TextureSampling,
+    Widget, WidgetBuilder, WidgetView,
 };
 use bevy::prelude::{Handle, Image};
 use grafo::{Color, core::gradient::types::GradientGeometry};
@@ -69,9 +69,8 @@ impl Widget for Texture {
         builder.rect(builder.bounds(), self.clone())
     }
 
-    fn sync(&self, id: &ShapeId, view: &mut WidgetView<'_>) {
+    fn sync(&self, id: &ShapeId, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         view.set_paint(*id, self.clone())
-            .unwrap_or_else(widgets::report_sync_error);
     }
 }
 

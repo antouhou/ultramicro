@@ -18,12 +18,10 @@ impl Widget for ItemSlot {
         builder.rounded_rect(builder.bounds(), 6., Color::TRANSPARENT)
     }
 
-    fn sync(&self, icon: &ShapeId, view: &mut WidgetView<'_>) {
+    fn sync(&self, icon: &ShapeId, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         match &self.item {
-            Some(image) => view
-                .set_paint(*icon, Texture::new(image).nearest())
-                .unwrap(),
-            None => view.set_color(*icon, Color::TRANSPARENT).unwrap(),
+            Some(image) => view.set_paint(*icon, Texture::new(image).nearest()),
+            None => view.set_color(*icon, Color::TRANSPARENT),
         }
     }
 }
@@ -71,11 +69,12 @@ impl Widget for Badge {
         )
     }
 
-    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         assert_eq!(
             view.set_paint(self.foreign, &self.image),
             Err(self.expected)
         );
+        Ok(())
     }
 }
 

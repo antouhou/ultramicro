@@ -1,9 +1,10 @@
 use crate::{
-    Anchor, ContainerLayout, NavigationAction, NodeId, Padding, Paint, Placed, PointerEvent,
-    SceneError, StyledText, TextStyle, Transform, UiId, UiMut, UiScene, Widget, WidgetId,
-    WidgetNode, position, storage::NodeSlice, text::ResolvedTextStyle,
+    Anchor, Animation, AnimationOwner, Animations, ContainerLayout, NavigationAction, NodeId,
+    Padding, Paint, Placed, PointerEvent, SceneError, StyledText, TextStyle, Transform, UiId,
+    UiMut, UiScene, Widget, WidgetId, WidgetNode, position, storage::NodeSlice,
+    text::ResolvedTextStyle,
 };
-use bevy::prelude::{Rect, Vec2};
+use bevy::prelude::{Rect, Vec2, error};
 use grafo::{
     BorderRadii, Color, DrawMode, Shape, StrokeGeometryOptions,
     cosmic_text::Buffer,
@@ -389,6 +390,8 @@ impl WidgetBuilder<'_> {
 
 /// Access the parts and direct children created by a widget.
 pub struct WidgetView<'a> {
+    animations: &'a mut Animations,
+    slot: usize,
     node: NodeId,
     visual: &'a mut Visual,
     text_style_defaults: &'a ResolvedTextStyle,
@@ -400,6 +403,32 @@ pub struct WidgetView<'a> {
 }
 
 impl WidgetView<'_> {
+    fn animation_owner(&self, component_slot: usize) -> AnimationOwner {
+        AnimationOwner {
+            node_index: self.node.index,
+            component_slot,
+        }
+    }
+
+    pub(super) fn has_pending_sync(&self, slot: usize) -> bool {
+        self.animations.is_pending(self.animation_owner(slot))
+    }
+
+    /// Sample a widget-local animation. Request it in every sync that needs it.
+    /// A successful sync forgets omitted keys. A widget and its attached behaviors
+    /// must use distinct keys.
+    ///
+    /// Prefer enum keys to avoid typos. You can implement `From<YourEnum> for &'static str`
+    /// manually or look for a crate that provides a derive macro for this conversion.
+    pub fn animate(
+        &mut self,
+        key: impl Into<&'static str>,
+        animation: Animation,
+    ) -> Result<f32, SceneError> {
+        self.animations
+            .request(self.animation_owner(self.slot), key.into(), animation)
+    }
+
     pub fn bounds(&self) -> Rect {
         self.visual.bounds
     }
@@ -425,6 +454,7 @@ impl WidgetView<'_> {
             .check_child(self.node.index, id.node.index)?;
         borrow_component(
             self.following_nodes.borrow(),
+            self.animations,
             self.pending_updates,
             self.hovered,
             self.focused,
@@ -576,22 +606,43 @@ impl WidgetView<'_> {
     }
 }
 
+// Finish delivering a change to every affected component, even if one fails.
+pub(super) fn collect_sync_error(
+    result: &mut Result<(), SceneError>,
+    next: Result<(), SceneError>,
+) {
+    if result.is_ok() {
+        *result = next;
+    } else {
+        next.unwrap_or_else(report_sync_error);
+    }
+}
+
+pub(super) fn report_sync_error(error: SceneError) {
+    error!("Failed to sync widget: {error}");
+}
+
 pub(super) struct MountedWidget<W: Widget> {
     pub widget: W,
     pub parts: W::Parts,
+    pub slot: usize,
 }
 
 // A node can store different widget types, each paired with its own parts.
 pub(super) trait ErasedWidget: Any + Send + Sync {
-    fn sync(&self, view: &mut WidgetView<'_>);
+    fn sync(&self, view: &mut WidgetView<'_>) -> Result<(), SceneError>;
     fn focus_changed(&mut self, focused: bool);
     fn navigate(&mut self, action: NavigationAction) -> bool;
     fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool;
 }
 
 impl<W: Widget> ErasedWidget for MountedWidget<W> {
-    fn sync(&self, view: &mut WidgetView<'_>) {
-        self.widget.sync(&self.parts, view);
+    fn sync(&self, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.slot = self.slot;
+        let result = self.widget.sync(&self.parts, view);
+        view.animations
+            .finish_sync(view.animation_owner(self.slot), result.is_ok());
+        result
     }
 
     fn focus_changed(&mut self, focused: bool) {
@@ -604,13 +655,14 @@ impl<W: Widget> ErasedWidget for MountedWidget<W> {
 
     fn dispatch(&mut self, event: PointerEvent, view: &mut WidgetView<'_>) -> bool {
         let consumed = self.widget.input(event, view.bounds());
-        self.sync(view);
+        self.sync(view).unwrap_or_else(report_sync_error);
         consumed
     }
 }
 
 pub(super) fn borrow_node<'a>(
     nodes: NodeSlice<'a>,
+    animations: &'a mut Animations,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
     focused: Option<usize>,
@@ -620,6 +672,8 @@ pub(super) fn borrow_node<'a>(
     (
         &mut current.components,
         WidgetView {
+            animations,
+            slot: 0,
             node,
             visual: &mut current.visual,
             text_style_defaults: &current.text_style_defaults.effective,
@@ -634,12 +688,20 @@ pub(super) fn borrow_node<'a>(
 
 pub(super) fn borrow_component<'a, T: Widget, K>(
     nodes: NodeSlice<'a>,
+    animations: &'a mut Animations,
     pending_updates: &'a mut Vec<usize>,
     hovered: Option<usize>,
     focused: Option<usize>,
     id: UiId<T, K>,
 ) -> Result<UiMut<'a, T>, SceneError> {
-    let (components, view) = borrow_node(nodes, pending_updates, hovered, focused, id.node);
+    let (components, view) = borrow_node(
+        nodes,
+        animations,
+        pending_updates,
+        hovered,
+        focused,
+        id.node,
+    );
     let mounted = components
         .get_mut(id.slot)
         .and_then(|component| (component.as_mut() as &mut dyn Any).downcast_mut())

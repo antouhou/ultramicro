@@ -48,8 +48,9 @@ impl Behavior for Interaction {
 struct UnderPointer;
 
 impl Behavior for UnderPointer {
-    fn sync(&self, view: &mut WidgetView<'_>) {
+    fn sync(&self, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         assert_eq!(view.hovered(), view.enabled());
+        Ok(())
     }
 }
 
@@ -120,5 +121,48 @@ fn parents_preserve_child_preferences_and_cancel_a_drag() -> Result<(), SceneErr
     assert!(!scene.visible(added)?);
     assert!(scene.hovered(slider)?);
     assert_eq!(scene.release(), None);
+    Ok(())
+}
+
+struct FailingBehavior;
+
+impl Behavior for FailingBehavior {
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn sync(&self, _: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        Err(SceneError::InvalidTransform)
+    }
+}
+
+struct BrokenPanel;
+
+impl Widget for BrokenPanel {
+    type Parts = ();
+
+    fn build(&self, builder: &mut WidgetBuilder<'_>) {
+        builder.add(FailingBehavior);
+        builder.add(Button::new("Orphan"));
+    }
+}
+
+#[test]
+fn failed_initial_sync_preserves_layout_focus_and_hit_testing() -> Result<(), SceneError> {
+    let mut scene = UiScene::new(Handle::default());
+    scene.move_pointer(Some(Vec2::splat(8.)));
+    assert!(matches!(
+        scene.add(scene.root(), BrokenPanel),
+        Err(SceneError::InvalidTransform)
+    ));
+    let card = scene.add(scene.root(), Card::new())?;
+    assert_eq!(scene.position(card)?, Vec2::ZERO);
+    assert!(matches!(
+        scene.attach(card, FailingBehavior),
+        Err(SceneError::InvalidTransform)
+    ));
+    assert_eq!(scene.focus(card), Err(SceneError::NotFocusable));
+    scene.move_pointer(Some(Vec2::splat(9.)));
+    assert!(!scene.press());
     Ok(())
 }

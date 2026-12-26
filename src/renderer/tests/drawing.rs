@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Anchor, Button, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder, WidgetView};
+use crate::{
+    Anchor, Button, SceneError, ShapeId, Stack, TextId, Transform, Widget, WidgetBuilder,
+    WidgetView,
+};
 use grafo::lyon::path::Path;
 
 struct Swatch {
@@ -16,8 +19,8 @@ impl Widget for Swatch {
         builder.line(Vec2::new(12., 20.), Vec2::new(76., 20.), 4., self.line)
     }
 
-    fn sync(&self, line: &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_color(*line, self.line).unwrap();
+    fn sync(&self, line: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.set_color(*line, self.line)
     }
 }
 
@@ -119,14 +122,19 @@ impl Widget for OutlinedIcon {
         (fill, border)
     }
 
-    fn sync(&self, (fill, border): &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(
+        &self,
+        (fill, border): &Self::Parts,
+        view: &mut WidgetView<'_>,
+    ) -> Result<(), SceneError> {
         for id in [*fill, *border] {
             if let Some(path) = &self.path {
-                view.set_shape(id, path.clone()).unwrap();
+                view.set_shape(id, path.clone())?;
             } else {
-                view.set_offset(id, Vec2::new(8., 0.)).unwrap();
+                view.set_offset(id, Vec2::new(8., 0.))?;
             }
         }
+        Ok(())
     }
 }
 
@@ -187,10 +195,13 @@ impl Widget for Badge {
         (badge, caption)
     }
 
-    fn sync(&self, (badge, caption): &Self::Parts, view: &mut WidgetView<'_>) {
-        view.set_transform(*badge, self.transform.clone()).unwrap();
+    fn sync(
+        &self,
+        (badge, caption): &Self::Parts,
+        view: &mut WidgetView<'_>,
+    ) -> Result<(), SceneError> {
+        view.set_transform(*badge, self.transform.clone())?;
         view.set_transform(*caption, self.transform.clone())
-            .unwrap();
     }
 }
 

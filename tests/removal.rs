@@ -13,7 +13,7 @@ impl Widget for Panel {
         builder.add(Label::new("Original"))
     }
 
-    fn sync(&self, label: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, label: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         let text = if view.enabled() {
             "Original"
         } else {
@@ -23,6 +23,7 @@ impl Widget for Panel {
             Ok(mut label) => label.set_text(text),
             Err(error) => assert_eq!(error, SceneError::WidgetRemoved),
         }
+        Ok(())
     }
 }
 

@@ -69,7 +69,9 @@ Implement [`Widget`](src/lib.rs) on your type. No registration required.
      Use `.font("Arial, sans-serif")` or pass a Bevy font handle. Set inherited properties with `scene.set_default_text_style(card, &style)?`.
      Use `view.set_text_style(id, &style)?` to change one caption's overrides.
 3. For interaction, call `builder.enable_input()` and handle `PointerEvent` in `input`. Use `set_hit_path` for Lyon shapes. For navigation, call `builder.enable_focus()`, handle `navigate` and style with `view.focused()`.
-4. In `sync`, check `view.enabled()` for styling and handle errors from part and child access.
+4. In `sync`, use `view.enabled()` to style disabled widgets.
+   Animate hover with `view.animate("hover", Animation::to(view.hovered(), 0.15))?`.
+   `UltramicroPlugin` advances animations automatically. For standalone scenes, call `scene.advance_animations(delta)?`.
    `view.set_transform(id, transform)` applies an `ultramicro::Transform` to a shape or text.
    Pivots are widget-local. `view.set_offset(id, position)` changes only the part's position.
    Neither affects layout or hit testing.

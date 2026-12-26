@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    BlendMode, Fill, Gradient, ImageFit, Paint, ShapeId, Texture, TextureMipmapMode,
+    BlendMode, Fill, Gradient, ImageFit, Paint, SceneError, ShapeId, Texture, TextureMipmapMode,
     TextureSampling, Transform, WidgetBuilder, WidgetView,
 };
 use bevy::{
@@ -133,9 +133,9 @@ impl Widget for Medallion {
         builder.circle(Vec2::splat(24.), 20., self.0.clone())
     }
 
-    fn sync(&self, circle: &ShapeId, view: &mut WidgetView<'_>) {
-        view.set_paint(*circle, self.0.clone()).unwrap();
-        view.set_offset(*circle, Vec2::new(8., 0.)).unwrap();
+    fn sync(&self, circle: &ShapeId, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        view.set_paint(*circle, self.0.clone())?;
+        view.set_offset(*circle, Vec2::new(8., 0.))
     }
 }
 

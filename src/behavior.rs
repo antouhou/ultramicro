@@ -1,4 +1,4 @@
-use crate::{NavigationAction, Widget, WidgetBuilder, WidgetView};
+use crate::{NavigationAction, SceneError, Widget, WidgetBuilder, WidgetView};
 use bevy::prelude::{Rect, Vec2};
 use std::{any::Any, mem};
 
@@ -29,7 +29,9 @@ pub trait Behavior: Any + Send + Sync {
 
     fn release(&mut self, _clicked: bool) {}
     fn cancel(&mut self) {}
-    fn sync(&self, _view: &mut WidgetView<'_>) {}
+    fn sync(&self, _view: &mut WidgetView<'_>) -> Result<(), SceneError> {
+        Ok(())
+    }
 }
 
 impl<B: Behavior> Widget for B {
@@ -60,7 +62,7 @@ impl<B: Behavior> Widget for B {
         false
     }
 
-    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) {
+    fn sync(&self, _: &Self::Parts, view: &mut WidgetView<'_>) -> Result<(), SceneError> {
         Behavior::sync(self, view)
     }
 }
